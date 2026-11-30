@@ -1,5 +1,833 @@
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
-<meta http-equiv="refresh" content="0;url=html/index.html">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DocToText — Ultra-Fast C/C++ Text, OCR &amp; Metadata Extractor for RAG &amp; LLM</title>
+  <meta name="description" content="DocToText (v5.1.6) is an ultra-fast, zero-JVM C/C++ document text, OCR callback, and metadata extraction engine for DOC, DOCX, XLS, XLSX, PPT, PPTX, PDF, ODF, iWork, and images. Built for RAG, LLM data ingestion, and search indexing.">
+  <meta name="keywords" content="DocToText, C++ document parser, PDF text extraction, Apache Tika alternative, RAG data ingestion, LLM document parser, OCR callback, C ABI, DOCX, XLSX, PPTX, ODF, libcharsetdetect">
+  <meta name="author" content="lilucpp">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://lilucpp.github.io/doctotext/">
+
+  <!-- Open Graph / Social Sharing -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://lilucpp.github.io/doctotext/">
+  <meta property="og:title" content="DocToText — Ultra-Fast C/C++ Text, OCR &amp; Metadata Extractor">
+  <meta property="og:description" content="Zero-JVM, native-speed C/C++ extraction for Office, PDF (2D CTM reading order), ODF, iWork, and OCR callbacks. Ideal for RAG and LLM pipelines.">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="DocToText — Ultra-Fast C/C++ Document Extractor">
+  <meta name="twitter:description" content="Extract text, annotations, metadata, and in-place image OCR from DOC/DOCX/XLS/XLSX/PPT/PPTX/PDF/ODF with native C/C++ speed and a stable C ABI.">
+
+  <!-- Structured Data for Google Rich Results -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "DocToText",
+    "alternateName": "Enhanced DocToText (lilucpp)",
+    "softwareVersion": "5.1.6",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Linux, Windows, macOS",
+    "programmingLanguage": ["C", "C++"],
+    "license": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+    "url": "https://lilucpp.github.io/doctotext/",
+    "codeRepository": "https://github.com/lilucpp/doctotext",
+    "description": "Compact, high-performance C/C++ library and CLI for extracting plain text, metadata, annotations, and in-place OCR callbacks from Office, PDF, ODF, iWork, HTML, RTF, and image files."
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0b1020;
+      --bg-elev: #121933;
+      --bg-card: #161f3d;
+      --bg-code: #090d1a;
+      --border: #26335d;
+      --text: #e6ecff;
+      --text-muted: #9eb0df;
+      --accent: #4f8cff;
+      --accent-2: #22d3ee;
+      --success: #34d399;
+      --warn: #fbbf24;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(1200px 600px at 50% -120px, rgba(79, 140, 255, 0.18), transparent 65%), var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent-2); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Nav */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(12px);
+      background: rgba(11, 16, 32, 0.82);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+    .brand-badge {
+      font-size: 0.72rem;
+      font-family: var(--mono);
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(79, 140, 255, 0.16);
+      border: 1px solid rgba(79, 140, 255, 0.4);
+      color: #a9c7ff;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.92rem;
+      flex-wrap: wrap;
+    }
+    .nav-links a { color: var(--text-muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .lang-btn {
+      background: var(--bg-card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 5px 12px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .lang-btn:hover { border-color: var(--accent); }
+
+    /* Hero */
+    .hero {
+      padding: 72px 0 48px;
+      text-align: center;
+    }
+    .eyebrow {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--accent-2);
+      background: rgba(34, 211, 238, 0.1);
+      border: 1px solid rgba(34, 211, 238, 0.3);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 18px;
+    }
+    h1 {
+      font-size: clamp(2rem, 4.4vw, 3.35rem);
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+      margin: 0 auto 18px;
+      max-width: 880px;
+    }
+    .gradient-text {
+      background: linear-gradient(120deg, #ffffff 10%, #7cb2ff 55%, #22d3ee 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-sub {
+      max-width: 740px;
+      margin: 0 auto 30px;
+      font-size: 1.1rem;
+      color: var(--text-muted);
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      margin-bottom: 40px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      transition: transform 0.12s ease, border-color 0.15s ease;
+    }
+    .btn:hover { transform: translateY(-1px); text-decoration: none; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent), #2563eb);
+      color: #fff;
+      border-color: transparent;
+    }
+    .btn-secondary {
+      background: var(--bg-card);
+      color: var(--text);
+    }
+    .btn-secondary:hover { border-color: var(--accent-2); }
+
+    .metrics-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      max-width: 920px;
+      margin: 0 auto;
+    }
+    .metric-pill {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 14px;
+    }
+    .metric-val {
+      font-family: var(--mono);
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: var(--success);
+    }
+    .metric-lbl {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    /* Sections */
+    section {
+      padding: 56px 0;
+      border-top: 1px solid rgba(38, 51, 93, 0.55);
+    }
+    h2 {
+      font-size: 1.85rem;
+      margin: 0 0 10px;
+      letter-spacing: -0.01em;
+    }
+    .section-desc {
+      color: var(--text-muted);
+      margin: 0 0 28px;
+      max-width: 760px;
+    }
+
+    /* Cards Grid */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 1.08rem;
+      color: #fff;
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.93rem;
+      color: var(--text-muted);
+    }
+    .tag {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(79, 140, 255, 0.14);
+      color: #9ec0ff;
+      margin-bottom: 10px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg-elev);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+    th, td {
+      padding: 12px 16px;
+      text-align: left;
+      border-bottom: 1px solid rgba(38, 51, 93, 0.7);
+    }
+    th {
+      background: rgba(22, 31, 61, 0.95);
+      color: #cfe0ff;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+    .num { font-family: var(--mono); white-space: nowrap; }
+    .win { color: var(--success); font-weight: 700; }
+    .footnote {
+      margin-top: 12px;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+
+    /* Pipeline diagram */
+    .pipeline {
+      display: flex;
+      align-items: stretch;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+    .pipe-step {
+      flex: 1 1 180px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .pipe-step strong {
+      display: block;
+      font-size: 0.92rem;
+      color: var(--accent-2);
+      margin-bottom: 6px;
+    }
+    .pipe-step span {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    /* Code tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      background: var(--bg-elev);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .code-panel { display: none; }
+    .code-panel.active { display: block; }
+    pre {
+      margin: 0;
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.86rem;
+      line-height: 1.55;
+      color: #dbe7ff;
+    }
+    code { font-family: var(--mono); }
+
+    /* Footer */
+    footer {
+      padding: 36px 0 48px;
+      border-top: 1px solid var(--border);
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+    .footer-grid {
+      display: flex;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    @media (max-width: 860px) {
+      .metrics-strip, .grid-3, .grid-2 {
+        grid-template-columns: 1fr;
+      }
+      .nav-links { display: none; }
+    }
+  </style>
 </head>
+<body>
+
+<nav class="navbar">
+  <div class="container nav-inner">
+    <a class="brand" href="#">
+      <span>DocToText</span>
+      <span class="brand-badge">v5.1.6</span>
+    </a>
+    <div class="nav-links">
+      <a href="#features" data-i18n="nav_features">Features</a>
+      <a href="#benchmarks" data-i18n="nav_benchmarks">Benchmarks</a>
+      <a href="#formats" data-i18n="nav_formats">Formats</a>
+      <a href="#quickstart" data-i18n="nav_quickstart">Quick Start</a>
+      <a href="html/index.html" data-i18n="nav_apidocs">API Docs (Doxygen)</a>
+      <a href="https://github.com/lilucpp/doctotext" target="_blank" rel="noopener">GitHub</a>
+    </div>
+    <button class="lang-btn" id="langToggle" type="button">中文 / EN</button>
+  </div>
+</nav>
+
+<main class="container">
+  <!-- HERO -->
+  <header class="hero">
+    <span class="eyebrow" data-i18n="hero_eyebrow">Native C/C++ Engine • Zero JVM • Stable C ABI</span>
+    <h1 class="gradient-text" data-i18n="hero_title">Ultra-Fast Document, OCR &amp; Metadata Extraction for RAG &amp; Search Pipelines</h1>
+    <p class="hero-sub" data-i18n="hero_sub">
+      An actively modernized, production-grade evolution of DocToText. Extract plain text, 2D reading-order PDF layouts, annotations, metadata, and in-place OCR hooks across DOC, DOCX, XLS, XLSX, PPT, PPTX, PDF, ODF, iWork, and images at native C++ speed.
+    </p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/lilucpp/doctotext" target="_blank" rel="noopener" data-i18n="cta_github">★ View on GitHub</a>
+      <a class="btn btn-secondary" href="#quickstart" data-i18n="cta_start">Quick Start &amp; C API</a>
+      <a class="btn btn-secondary" href="html/index.html" data-i18n="cta_doxygen">Doxygen API Reference →</a>
+    </div>
+
+    <div class="metrics-strip">
+      <div class="metric-pill">
+        <div class="metric-val">0.50 s</div>
+        <div class="metric-lbl" data-i18n="m1">1,000 Mixed Docs (8 Workers, 129.3 MB/s)</div>
+      </div>
+      <div class="metric-pill">
+        <div class="metric-val">2.06 s</div>
+        <div class="metric-lbl" data-i18n="m2">1,000 Docs Single-Thread (486 files/s)</div>
+      </div>
+      <div class="metric-pill">
+        <div class="metric-val">25.3 MB</div>
+        <div class="metric-lbl" data-i18n="m3">Peak VmHWM Across 1,000-Doc Run</div>
+      </div>
+      <div class="metric-pill">
+        <div class="metric-val">14+ Formats</div>
+        <div class="metric-lbl" data-i18n="m4">Office, PDF, ODF, iWork, Images</div>
+      </div>
+    </div>
+  </header>
+
+  <!-- HIGHLIGHTS -->
+  <section id="features">
+    <h2 data-i18n="feat_title">What's Enhanced in This Modern Release</h2>
+    <p class="section-desc" data-i18n="feat_desc">
+      Built upon classic SILVERCODERS DocToText and lithiumFlower's groundwork, v5.1.6 re-architects PDF layout intelligence, embedded recursion, OCR integration, and cross-compiler C ABI stability for large-scale data ingestion.
+    </p>
+
+    <div class="grid-3">
+      <article class="card">
+        <span class="tag">PDF ENGINE</span>
+        <h3 data-i18n="f1_t">2D CTM Reading Order &amp; Multi-Column</h3>
+        <p data-i18n="f1_d">Sorts text spans via 2D transformation matrices, clusters math formula baselines, splits multi-column papers, and extracts /EmbeddedFiles, /Annots, Form XObjects, and AcroForm/XFA.</p>
+      </article>
+      <article class="card">
+        <span class="tag">OCR CALLBACK (IoC)</span>
+        <h3 data-i18n="f2_t">Decoupled In-Place OCR Pipeline</h3>
+        <p data-i18n="f2_d">Zero bundled vision bloat. Dispatches JPEG, Flate, PNG, BMP, JBIG2, and CCITT G3/G4 buffers to your Tesseract, PaddleOCR, ONNX Runtime, or Vision API callback with dual-layer PDF deduplication.</p>
+      </article>
+      <article class="card">
+        <span class="tag">C ABI FIRST</span>
+        <h3 data-i18n="f3_t">Cross-Compiler &amp; FFI Ready</h3>
+        <p data-i18n="f3_d">Pure C linkage (__cdecl on Win32) in doctotext_c_api.h avoids C++ STL/ABI mismatches between MinGW and MSVC, enabling seamless calls from Python ctypes, Go, Rust, and C#.</p>
+      </article>
+      <article class="card">
+        <span class="tag">RECURSIVE PARSING</span>
+        <h3 data-i18n="f4_t">Unified Embedded Objects &amp; Guards</h3>
+        <p data-i18n="f4_d">Recursively extracts embedded DOC, DOCX, XLS, XLSX, PPT, PPTX, ODF, RTF, and PDF streams (including MSODRAWINGGROUP EMF BLIPs) with recursion-depth and zip-bomb protections.</p>
+      </article>
+      <article class="card">
+        <span class="tag">FORMAT DEPTH</span>
+        <h3 data-i18n="f5_t">Legacy Edge &amp; iWork 13/18 Support</h3>
+        <p data-i18n="f5_d">Supports BIFF4/5, XLS TXO textboxes, DOC EQ phonetics, SmartArt diagrams, ECMA-376 _rels/.rels resolution, iWork .iwa (Snappy/Protobuf), and VelvetSweatshop / empty-password PDF decryption.</p>
+      </article>
+      <article class="card">
+        <span class="tag">QA &amp; ENCODING</span>
+        <h3 data-i18n="f6_t">libcharsetdetect &amp; Tika Diff Viewer</h3>
+        <p data-i18n="f6_d">Exports standalone binary sniffing (~1.2 µs) and UTF-8/GBK/GB18030/UTF-16LE encoding detection C APIs, plus a zero-dependency side-by-side web viewer comparing output against Apache Tika.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- ARCHITECTURE PIPELINE -->
+  <section id="architecture">
+    <h2 data-i18n="arch_title">Unified Extraction &amp; IoC Image Pipeline</h2>
+    <p class="section-desc" data-i18n="arch_desc">
+      Single-document and in-memory buffer design avoids heavyweight JVM startup and keeps archive/container fault isolation cleanly separated in upper-layer workers.
+    </p>
+    <div class="pipeline">
+      <div class="pipe-step">
+        <strong>1. Input &amp; Sniffing</strong>
+        <span data-i18n="p1">File path or memory buffer → magic-byte header sniff (~1.2 µs) + DOCTOTEXT_STATUS_ENCRYPTED check.</span>
+      </div>
+      <div class="pipe-step">
+        <strong>2. Native Parsers</strong>
+        <span data-i18n="p2">OLE2/BIFF, OOXML/ODF XML, PDF 2D CTM, iWork .iwa, RTF, EML, HTML fragments, or libcharsetdetect text.</span>
+      </div>
+      <div class="pipe-step">
+        <strong>3. Image Callback Hook</strong>
+        <span data-i18n="p3">Standalone images or embedded graphics (when parse_document_images=1) dispatch raw bytes to your OCR engine.</span>
+      </div>
+      <div class="pipe-step">
+        <strong>4. In-Place Stitch</strong>
+        <span data-i18n="p4">OCR text is geometrically stitched back into reading order and returned as clean UTF-8 + structured metadata.</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- BENCHMARKS -->
+  <section id="benchmarks">
+    <h2 data-i18n="bench_title">Measured Performance Benchmarks</h2>
+    <p class="section-desc" data-i18n="bench_desc">
+      Real measurements on Linux comparing DocToText v5.1.6 against Apache Tika (tika-app.jar), Python libraries, and Poppler pdftotext across diverse documents.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th data-i18n="th_case">Workload / Document</th>
+            <th data-i18n="th_dt_time">DocToText Time</th>
+            <th data-i18n="th_dt_mem">DocToText RSS</th>
+            <th data-i18n="th_tika">Apache Tika (CLI)</th>
+            <th data-i18n="th_other">Python / Other</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>1,000-Doc Corpus</strong> (12 formats, 64.79 MB)</td>
+            <td class="num win">2.057 s (1T) / 0.501 s (8W)</td>
+            <td class="num win">25.3 MB Peak VmHWM</td>
+            <td class="num">100-doc warm-JVM slice: 34.942 s (0.23 MB/s)</td>
+            <td class="num">31.50 MB/s (1T) • 129.31 MB/s (8W)</td>
+          </tr>
+          <tr>
+            <td><strong>300-DOCX Subset</strong> (12.09 MB)</td>
+            <td class="num win">248.3 ms (48.67 MB/s)</td>
+            <td class="num win">In-Process C API</td>
+            <td class="num">—</td>
+            <td class="num">python-docx: 3.019 s (4.00 MB/s)</td>
+          </tr>
+          <tr>
+            <td><strong>150-PDF Subset</strong> (21.71 MB)</td>
+            <td class="num win">1.171 s (18.54 MB/s)</td>
+            <td class="num win">In-Process C API</td>
+            <td class="num">—</td>
+            <td class="num">pypdf: 6.048 s (3.59 MB/s) &nbsp;|&nbsp; pdftotext CLI: 3.007 s</td>
+          </tr>
+          <tr>
+            <td><strong>Single DOCX</strong> (2.1 MB)</td>
+            <td class="num win">6.3 ms</td>
+            <td class="num win">7.5 MB</td>
+            <td class="num">2,929.0 ms / 174.5 MB</td>
+            <td class="num">python-docx: 117.8 ms / 37.0 MB</td>
+          </tr>
+          <tr>
+            <td><strong>Single PPTX</strong> (13 MB)</td>
+            <td class="num win">121.7 ms</td>
+            <td class="num win">39.6 MB</td>
+            <td class="num">13,086.6 ms / 248.2 MB</td>
+            <td class="num">—</td>
+          </tr>
+          <tr>
+            <td><strong>Single DOC</strong> (3.4 MB binary)</td>
+            <td class="num win">259.3 ms</td>
+            <td class="num win">9.0 MB</td>
+            <td class="num">2,184.8 ms / 326.1 MB</td>
+            <td class="num">—</td>
+          </tr>
+          <tr>
+            <td><strong>Single XLSX</strong> (58 KB)</td>
+            <td class="num win">21.1 ms</td>
+            <td class="num win">7.9 MB</td>
+            <td class="num">1,704.3 ms / 182.9 MB</td>
+            <td class="num">—</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="footnote" data-i18n="bench_note">
+      Environment: AMD Ryzen 7 PRO 4750U (16 threads), Ubuntu Linux, OpenJDK 21.0, Python 3.12, warm page cache. The 1,000-doc corpus covers DOC, DOCX, PDF, PPT, PPTX, XLS, XLSX, RTF, ODT, ODS, ODP, and TXT (1,000/1,000 succeeded). Apache Tika 1.28.5 was measured on a 10% stratified 100-doc slice across 4 warm-JVM batches of 25 files. Peak VmHWM across the entire 1,000-doc in-process run stayed at 25.3 MB (only +8.8 MB over Python's 16.5 MB baseline).
+    </p>
+  </section>
+
+  <!-- FORMAT MATRIX -->
+  <section id="formats">
+    <h2 data-i18n="fmt_title">Supported Format Matrix</h2>
+    <p class="section-desc" data-i18n="fmt_desc">
+      Covers legacy binary Office, modern XML suites, PDFs, Apple iWork, emails, plain code, and callback-routed raster images.
+    </p>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Microsoft Office &amp; OpenDocument</h3>
+        <p><strong>Binary OLE2:</strong> <code>doc, xls, xlsb, ppt</code><br>
+           <strong>OOXML:</strong> <code>docx, xlsx, pptx</code><br>
+           <strong>ODF:</strong> <code>odt, ods, odp, odg, fodt, fods, fodp</code></p>
+      </div>
+      <div class="card">
+        <h3>PDF, iWork, Web &amp; Email</h3>
+        <p><strong>PDF:</strong> <code>pdf</code> (2D CTM text, annotations, forms, scan fallback)<br>
+           <strong>Apple iWork:</strong> <code>pages, numbers, key</code> (09 &amp; 13/18+ <code>.iwa</code>)<br>
+           <strong>Web / Mail:</strong> <code>html, htm, rtf, eml</code></p>
+      </div>
+      <div class="card">
+        <h3>Images (User-Implemented Callback)</h3>
+        <p><strong>Raster:</strong> <code>png, jpg, jpeg, webp, bmp, tiff, tif, jfif, gif, pnm</code><br>
+           Dispatched as raw byte buffers via <code>doctotext_extractor_params_set_image_parser_callback()</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Source Code, Config &amp; Encoding API</h3>
+        <p><strong>Text/Code (<code>--txt</code>):</strong> <code>txt, md, csv, json, yaml, xml, c, cpp, py, go, rs, js, ts, java, sql...</code><br>
+           Auto-detects UTF-8, GBK/GB18030, UTF-16LE via <code>libcharsetdetect</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- QUICK START -->
+  <section id="quickstart">
+    <h2 data-i18n="qs_title">Quick Start &amp; Integration Examples</h2>
+    <p class="section-desc" data-i18n="qs_desc">
+      Use the C API for production FFI stability, C++ for native embedding, Python ctypes for zero-dependency RAG pipelines, or the CLI for shell workflows.
+    </p>
+
+    <div class="tabs">
+      <button class="tab-btn active" type="button" data-tab="c">C API (Recommended)</button>
+      <button class="tab-btn" type="button" data-tab="ocr">C API + OCR Callback</button>
+      <button class="tab-btn" type="button" data-tab="py">Python (ctypes RAG)</button>
+      <button class="tab-btn" type="button" data-tab="cpp">C++ API</button>
+      <button class="tab-btn" type="button" data-tab="cli">CLI &amp; Build</button>
+    </div>
+
+    <div class="code-panel active" id="tab-c">
+<pre><code>#include &lt;stdio.h&gt;
+#include &lt;doctotext/doctotext_c_api.h&gt;
+
+int main(void) {
+    DocToTextExtractorParams* params = doctotext_create_extractor_params();
+    doctotext_status status = DOCTOTEXT_STATUS_OK;
+    DocToTextException* error = NULL;
+
+    DocToTextExtractedData* data = doctotext_process_file_ex("sample.docx", params, &amp;status, &amp;error);
+    if (status == DOCTOTEXT_STATUS_ENCRYPTED) {
+        fprintf(stderr, "Document is password-protected.\n");
+    } else if (status == DOCTOTEXT_STATUS_OK &amp;&amp; data) {
+        printf("%s\n", doctotext_extracted_data_get_text(data));
+    }
+    if (data) doctotext_free_extracted_data(data);
+    if (error) doctotext_free_exception(error);
+    doctotext_free_extractor_params(params);
+    return 0;
+}</code></pre>
+    </div>
+
+    <div class="code-panel" id="tab-ocr">
+<pre><code>#include &lt;stdio.h&gt;
+#include &lt;doctotext/doctotext_c_api.h&gt;
+
+const char* my_ocr_callback(const char* image_name, const char* buffer, size_t size, void* user_data) {
+    // Route raw image bytes to Tesseract / PaddleOCR / ONNX Runtime / Vision API
+    return "[OCR TEXT]";
+}
+
+int main(void) {
+    DocToTextExtractorParams* params = doctotext_create_extractor_params();
+    doctotext_extractor_params_set_image_parser_callback(params, my_ocr_callback, NULL);
+    doctotext_extractor_params_set_parse_document_images(params, 1); // Enable embedded doc/PDF images
+
+    DocToTextExtractedData* data = doctotext_process_file("slides.pptx", params, NULL);
+    if (data) {
+        printf("%s\n", doctotext_extracted_data_get_text(data));
+        doctotext_free_extracted_data(data);
+    }
+    doctotext_free_extractor_params(params);
+    return 0;
+}</code></pre>
+    </div>
+
+    <div class="code-panel" id="tab-py">
+<pre><code>import ctypes
+
+lib = ctypes.CDLL("./build/libdoctotext.so")  # or doctotext.dll on Windows
+lib.doctotext_create_extractor_params.restype = ctypes.c_void_p
+lib.doctotext_free_extractor_params.argtypes = [ctypes.c_void_p]
+lib.doctotext_process_file.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p]
+lib.doctotext_process_file.restype = ctypes.c_void_p
+lib.doctotext_extracted_data_get_text.argtypes = [ctypes.c_void_p]
+lib.doctotext_extracted_data_get_text.restype = ctypes.c_char_p
+lib.doctotext_free_extracted_data.argtypes = [ctypes.c_void_p]
+
+def extract_text(path: str) -&gt; str:
+    params = lib.doctotext_create_extractor_params()
+    data = lib.doctotext_process_file(path.encode("utf-8"), params, None)
+    text = ""
+    if data:
+        text = lib.doctotext_extracted_data_get_text(data).decode("utf-8", errors="ignore")
+        lib.doctotext_free_extracted_data(data)
+    lib.doctotext_free_extractor_params(params)
+    return text</code></pre>
+    </div>
+
+    <div class="code-panel" id="tab-cpp">
+<pre><code>#include &lt;iostream&gt;
+#include &lt;string&gt;
+#include &lt;doctotext/plain_text_extractor.h&gt;
+
+int main() {
+    doctotext::PlainTextExtractor extractor;
+    std::string text;
+    if (extractor.processFile("document.pdf", text)) {
+        std::cout &lt;&lt; text &lt;&lt; std::endl;
+    }
+    return 0;
+}</code></pre>
+    </div>
+
+    <div class="code-panel" id="tab-cli">
+<pre><code># Build on Ubuntu/Debian
+sudo apt-get update &amp;&amp; sudo apt-get install -y build-essential pkg-config libxml2-dev zlib1g-dev doxygen
+make -j$(nproc)
+
+# Run CLI
+./build/doctotext.sh --compact-whitespace paper.pdf
+./build/doctotext.sh --meta report.docx
+./build/doctotext.sh --txt legacy_gbk_file.css</code></pre>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="container footer-grid">
+    <div>
+      <strong>DocToText v5.1.6</strong> — Maintained by <a href="https://github.com/lilucpp/doctotext" target="_blank" rel="noopener">lilucpp</a> (2025–present).<br>
+      Originally created by SILVERCODERS (2006–2013) &amp; modernized by lithiumFlower (2020–2022).
+    </div>
+    <div>
+      Licensed under <strong>GNU GPL v2.0</strong> (<a href="https://github.com/lilucpp/doctotext/blob/master/COPYING.GPL" target="_blank" rel="noopener">COPYING.GPL</a>).<br>
+      <a href="html/index.html">Doxygen C/C++ API Docs</a> &nbsp;•&nbsp;
+      <a href="https://github.com/lilucpp/doctotext/releases" target="_blank" rel="noopener">Releases</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+  // Tab switching
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.code-panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  // Bilingual EN / ZH toggle
+  const zh = {
+    nav_features: "核心特性",
+    nav_benchmarks: "性能实测",
+    nav_formats: "支持格式",
+    nav_quickstart: "快速开始",
+    nav_apidocs: "API 文档 (Doxygen)",
+    hero_eyebrow: "原生 C/C++ 引擎 • 零 JVM 依赖 • 稳定 C ABI",
+    hero_title: "面向 RAG 与搜索引擎的超高速 C/C++ 文档、OCR 与元数据提取引擎",
+    hero_sub: "DocToText 现代增强版（v5.1.6）。以原生 C++ 极速从 DOC、DOCX、XLS、XLSX、PPT、PPTX、PDF、ODF、iWork 及图片中提取纯文本、2D 阅读序排版、批注、元数据，并提供原位 OCR 回调缝合。",
+    cta_github: "★ 前往 GitHub 仓库",
+    cta_start: "快速开始 & C API",
+    cta_doxygen: "Doxygen API 文档 →",
+    m1: "1,000 份混合文档（8 进程 129.3 MB/s）",
+    m2: "1,000 份文档单线程（486 文件/秒）",
+    m3: "千份文档连续解析峰值物理内存（VmHWM）",
+    m4: "覆盖主流办公文档与图片格式",
+    feat_title: "现代增强版的核心工程突破",
+    feat_desc: "在 SILVERCODERS 原版与 lithiumFlower 工作基础上，v5.1.6 针对大模型语料清洗与生产级检索重构了 PDF 空间阅读序、递归内嵌解析、OCR 控制反转回调与跨编译器 C ABI。",
+    f1_t: "PDF 2D CTM 阅读序与多栏排版",
+    f1_d: "基于 CTM 矩阵排序文本块、公式基线聚类、双栏/多栏智能分栏，并完整抽取 /EmbeddedFiles、/Annots、Form XObject 与 AcroForm/XFA。",
+    f2_t: "解耦的就地 OCR 回调管道 (IoC)",
+    f2_d: "不内置臃肿视觉模型，将 JPEG/Flate/PNG/BMP/JBIG2/CCITT G3/G4 原始缓冲流透传至您的 Tesseract/PaddleOCR/ONNX 回调，支持双层 PDF 自动去重。",
+    f3_t: "C ABI 优先与跨语言 FFI 稳定",
+    f3_d: "doctotext_c_api.h 提供标准 C 链接（Win32 __cdecl），彻底规避 MinGW 与 MSVC 间 STL/ABI 崩溃，Python ctypes、Go、Rust、C# 开箱即用。",
+    f4_t: "统一递归内嵌提取与炸弹防护",
+    f4_d: "支持 DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/RTF/PDF 递归内嵌文档提取（含 MSODRAWINGGROUP EMF BLIPs），内置深度与 Zip-Bomb 防护。",
+    f5_t: "Office 边缘格式与 iWork 13/18",
+    f5_d: "覆盖 BIFF4/5、XLS TXO 文本框、DOC EQ 公式域、SmartArt、ECMA-376 _rels/.rels、iWork .iwa（Snappy/Protobuf）以及 VelvetSweatshop/空密码 PDF 自动解密。",
+    f6_t: "编码探测 C API 与 Tika 对比台",
+    f6_d: "导出纳秒级格式嗅探与 libcharsetdetect（UTF-8/GBK/GB18030/UTF-16LE）C 接口，内置零依赖 Web 分栏工作台并排对比 Apache Tika。",
+    arch_title: "统一抽取管道与 IoC 图片识别流",
+    arch_desc: "聚焦单文档与内存缓冲解析，将重型归档解压与进程故障隔离交由上层 Worker，兼顾极致吞吐与系统稳定性。",
+    p1: "文件或内存缓冲输入 → 约 1.2 µs 魔数头嗅探与加密状态检测（DOCTOTEXT_STATUS_ENCRYPTED）。",
+    p2: "OLE2/BIFF、OOXML/ODF XML、PDF 2D CTM、iWork .iwa、RTF、EML、裸 HTML 片段及多编码纯文本解析。",
+    p3: "独立图片或开启 parse_document_images=1 后，将原始图像字节缓冲就地派发至用户 OCR 回调。",
+    p4: "将回调识别文本按几何阅读序精确缝合回正文流，输出纯净 UTF-8 文本与结构化元数据。",
+    bench_title: "本地实测性能基准对比",
+    bench_desc: "在 Linux 环境下基于真实多格式文档样本实测，对比 DocToText v5.1.6 与 Apache Tika (tika-app.jar)、Python 解析库及 Poppler pdftotext。",
+    th_case: "测试场景 / 文档类型",
+    th_dt_time: "DocToText 耗时",
+    th_dt_mem: "DocToText 峰值内存",
+    th_tika: "Apache Tika (CLI)",
+    th_other: "Python / 其他对比",
+    bench_note: "测试环境：AMD Ryzen 7 PRO 4750U (16 线程)、Ubuntu Linux、OpenJDK 21.0、Python 3.12（页缓存预热）。千份语料库涵盖 DOC/DOCX/PDF/PPT/PPTX/XLS/XLSX/RTF/ODT/ODS/ODP/TXT 共 12 类格式（1,000/1,000 全部成功）。Apache Tika 1.28.5 按 10% 分层抽样 100 份文档分 4 批单 JVM 预热执行。DocToText 在 1,000 份连续解析期间真实峰值物理内存 VmHWM 仅 25.3 MB（较 Python 基线 16.5 MB 仅增长 +8.8 MB）。",
+    fmt_title: "支持格式矩阵",
+    fmt_desc: "覆盖经典二进制 Office、现代 XML 套件、PDF、Apple iWork、电子邮件、代码文本及回调路由的栅格图像。",
+    qs_title: "快速开始与多语言集成示例",
+    qs_desc: "生产环境跨语言集成推荐首选 C API，同时提供原生 C++ 接口、Python ctypes 示例及命令行工具。"
+  };
+
+  const en = {};
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    en[el.dataset.i18n] = el.textContent;
+  });
+
+  let currentLang = 'en';
+  document.getElementById('langToggle').addEventListener('click', () => {
+    currentLang = currentLang === 'en' ? 'zh' : 'en';
+    const dict = currentLang === 'zh' ? zh : en;
+    document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
+    document.querySelectorAll('[data-i18n]').forEach(el => {
+      if (dict[el.dataset.i18n]) el.textContent = dict[el.dataset.i18n];
+    });
+  });
+</script>
+</body>
 </html>
