@@ -52,3 +52,10 @@ doc/html/
 examples/example2_ppocr_extractor
 __pycache__/
 *.pyc
+dist/
+enh/build*/
+enh/third_party/opencv/
+enh/third_party/onnxruntime/
+*.tar.gz
+*.tar.zst
+tests_img/real_notice.gif

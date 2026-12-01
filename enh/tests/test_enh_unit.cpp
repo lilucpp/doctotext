@@ -1,0 +1,542 @@
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include "doctotext_c_api.h"
+#include "ocr/i_ocr_engine.h"
+#include "ocr/image_filter.h"
+#include "ocr/model_locator.h"
+#include "ocr/ocr_engine_factory.h"
+#include "ocr/ppocr_v6_engine.h"
+
+namespace fs = std::filesystem;
+using namespace doctotext_enh::ocr;
+
+namespace {
+
+int g_failures = 0;
+
+#define EXPECT_TRUE(cond)                                                                         \
+    do {                                                                                          \
+        if (!(cond)) {                                                                            \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " EXPECT_TRUE(" #cond ")\n"; \
+            ++g_failures;                                                                         \
+        }                                                                                         \
+    } while (0)
+
+#define EXPECT_EQ(a, b)                                                                            \
+    do {                                                                                           \
+        const auto& _va = (a);                                                                     \
+        const auto& _vb = (b);                                                                     \
+        if (!(_va == _vb)) {                                                                       \
+            std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << " EXPECT_EQ(" #a ", " #b ")\n"; \
+            ++g_failures;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+std::vector<uint8_t> ReadFileBytes(const std::string& path) {
+    std::ifstream ifs(fs::u8path(path), std::ios::binary);
+    if (!ifs.is_open()) return {};
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+}
+
+std::string TestAsset(const std::string& rel) {
+    return (fs::path(DOCTOTEXT_TEST_ROOT) / fs::u8path(rel)).lexically_normal().u8string();
+}
+
+void TestImageFilterHeaders() {
+    // 1. PNG IHDR 1280x720
+    std::vector<uint8_t> png(24, 0);
+    png[0] = 0x89; png[1] = 'P'; png[2] = 'N'; png[3] = 'G';
+    png[4] = 0x0D; png[5] = 0x0A; png[6] = 0x1A; png[7] = 0x0A;
+    png[16] = 0x00; png[17] = 0x00; png[18] = 0x05; png[19] = 0x00; // 1280
+    png[20] = 0x00; png[21] = 0x00; png[22] = 0x02; png[23] = 0xD0; // 720
+    auto dim = ImageFilter::ProbeBufferDimensions(png.data(), png.size());
+    EXPECT_TRUE(dim.valid);
+    EXPECT_EQ(dim.width, 1280);
+    EXPECT_EQ(dim.height, 720);
+
+    // 2. BMP 320x240
+    std::vector<uint8_t> bmp(26, 0);
+    bmp[0] = 'B'; bmp[1] = 'M';
+    bmp[18] = 0x40; bmp[19] = 0x01; // 320 LE
+    bmp[22] = 0xF0; bmp[23] = 0x00; // 240 LE
+    dim = ImageFilter::ProbeBufferDimensions(bmp.data(), bmp.size());
+    EXPECT_TRUE(dim.valid);
+    EXPECT_EQ(dim.width, 320);
+    EXPECT_EQ(dim.height, 240);
+
+    // 3. GIF89a 64x48
+    std::vector<uint8_t> gif = {'G', 'I', 'F', '8', '9', 'a', 64, 0, 48, 0};
+    dim = ImageFilter::ProbeBufferDimensions(gif.data(), gif.size());
+    EXPECT_TRUE(dim.valid);
+    EXPECT_EQ(dim.width, 64);
+    EXPECT_EQ(dim.height, 48);
+
+    // 4. JPEG SOF0 800x600
+    std::vector<uint8_t> jpg = {
+        0xFF, 0xD8,
+        0xFF, 0xC0, 0x00, 0x11, 0x08,
+        0x02, 0x58, // height = 600
+        0x03, 0x20, // width = 800
+        0x03, 0x01, 0x11, 0x00
+    };
+    dim = ImageFilter::ProbeBufferDimensions(jpg.data(), jpg.size());
+    EXPECT_TRUE(dim.valid);
+    EXPECT_EQ(dim.width, 800);
+    EXPECT_EQ(dim.height, 600);
+
+    // 5. Truncated buffer
+    std::vector<uint8_t> bad = {0x89, 'P', 'N'};
+    dim = ImageFilter::ProbeBufferDimensions(bad.data(), bad.size());
+    EXPECT_TRUE(!dim.valid);
+}
+
+void TestImageFilterPolicies() {
+    ImageFilter embedded(FilterOptions::EmbeddedDefaults());
+    ImageFilter standalone(FilterOptions::StandaloneDefaults());
+
+    // Small icon rejected for embedded, allowed for standalone
+    EXPECT_EQ(embedded.CheckDimensions(16, 16), FilterDecision::kTooSmallIconOrThumbnail);
+    EXPECT_EQ(standalone.CheckDimensions(24, 24), FilterDecision::kPass);
+
+    // Extreme strip rejected for embedded
+    EXPECT_EQ(embedded.CheckDimensions(800, 10), FilterDecision::kExtremeAspectRatioStrip);
+    // Pixel bomb (>36MP) rejected
+    EXPECT_EQ(embedded.CheckDimensions(10000, 5000), FilterDecision::kTooManyPixels);
+
+    // Path rules
+    EXPECT_TRUE(ImageFilter::IsCacheOrThumbnailPath("cache/emoji/smile.png"));
+    EXPECT_TRUE(ImageFilter::IsCacheOrThumbnailPath("assets/logo_thumb.jpg"));
+    EXPECT_TRUE(!ImageFilter::IsCacheOrThumbnailPath("word/media/image1.png"));
+
+    // BGRA transparent compositing onto white
+    cv::Mat bgra(4, 4, CV_8UC4, cv::Scalar(10, 20, 30, 0));
+    bgra.at<cv::Vec4b>(0, 0) = cv::Vec4b(10, 20, 30, 255);
+    cv::Mat norm = ImageFilter::NormalizeToBgr(bgra);
+    EXPECT_EQ(norm.channels(), 3);
+    EXPECT_EQ(norm.at<cv::Vec3b>(1, 1), cv::Vec3b(255, 255, 255));
+    EXPECT_EQ(norm.at<cv::Vec3b>(0, 0), cv::Vec3b(10, 20, 30));
+
+    // Solid color rejection vs textured image acceptance
+    cv::Mat solid(100, 100, CV_8UC3, cv::Scalar(240, 240, 240));
+    EXPECT_EQ(embedded.CheckDecodedImage(solid), FilterDecision::kSolidColorOrBlank);
+
+    cv::Mat textured(100, 100, CV_8UC3, cv::Scalar(255, 255, 255));
+    cv::rectangle(textured, cv::Rect(20, 20, 60, 60), cv::Scalar(0, 0, 0), -1);
+    EXPECT_EQ(embedded.CheckDecodedImage(textured), FilterDecision::kPass);
+
+    // UTF-8 effective char counter
+    EXPECT_EQ(ImageFilter::CountEffectiveChars("  ... --- !!! "), size_t{0});
+    EXPECT_EQ(ImageFilter::CountEffectiveChars("，。！？"), size_t{0});
+    EXPECT_EQ(ImageFilter::CountEffectiveChars("测试 ABC 123!"), size_t{8});
+}
+
+void TestModelLocatorAndIni() {
+    const auto tiny_preset = ModelLocator::PresetForProfile("tiny");
+    const auto med_preset = ModelLocator::PresetForProfile("medium");
+    const auto high_preset = ModelLocator::PresetForProfile("high");
+    EXPECT_EQ(tiny_preset.embedded_limit_side_len, 640);
+    EXPECT_EQ(med_preset.embedded_limit_side_len, 768);
+    EXPECT_EQ(high_preset.limit_side_len, 1280);
+
+    // Resolve repository tiny model
+    const std::string repo_models = TestAsset("models/ppocr_v6");
+    const std::string resolved = ModelLocator::ResolveModelDir(repo_models, "tiny");
+    EXPECT_TRUE(!resolved.empty());
+
+    PPOCRProfileSpec spec;
+    std::string err;
+    EXPECT_TRUE(ModelLocator::ResolvePPOCRFiles(resolved, "tiny", spec, &err));
+    EXPECT_TRUE(fs::exists(fs::u8path(spec.det_model_path)));
+    EXPECT_TRUE(fs::exists(fs::u8path(spec.rec_model_path)));
+    EXPECT_TRUE(fs::exists(fs::u8path(spec.dict_path)));
+
+    // Custom model.ini override test in temp directory
+    const fs::path tmp_dir = fs::temp_directory_path() / "doctotext_enh_model_ini_test";
+    std::error_code ec;
+    fs::remove_all(tmp_dir, ec);
+    fs::create_directories(tmp_dir, ec);
+    {
+        std::ofstream(tmp_dir / "custom_det.onnx") << "dummy";
+        std::ofstream(tmp_dir / "custom_rec.onnx") << "dummy";
+        std::ofstream(tmp_dir / "custom_cls.onnx") << "dummy";
+        std::ofstream(tmp_dir / "custom_dict.txt") << "a\nb\n";
+        std::ofstream ini(tmp_dir / "model.ini");
+        ini << "det_model=custom_det.onnx\n"
+            << "rec_model=custom_rec.onnx\n"
+            << "cls_model=custom_cls.onnx\n"
+            << "dict=custom_dict.txt\n"
+            << "dict_has_blank_at_0=false\n"
+            << "append_space_to_dict=true\n"
+            << "limit_side_len=1280\n"
+            << "det_db_thresh=0.25\n"
+            << "unclip_ratio=1.8\n";
+    }
+    PPOCRProfileSpec custom_spec;
+    EXPECT_TRUE(ModelLocator::ResolvePPOCRFiles(tmp_dir.u8string(), "high", custom_spec, &err));
+    EXPECT_TRUE(!custom_spec.dict_has_blank_at_0);
+    EXPECT_TRUE(custom_spec.append_space_to_dict);
+    EXPECT_EQ(custom_spec.limit_side_len, 1280);
+    EXPECT_TRUE(custom_spec.det_db_thresh > 0.24f && custom_spec.det_db_thresh < 0.26f);
+    EXPECT_TRUE(custom_spec.unclip_ratio > 1.79f && custom_spec.unclip_ratio < 1.81f);
+    EXPECT_TRUE(!custom_spec.cls_model_path.empty());
+    fs::remove_all(tmp_dir, ec);
+
+    // Missing dir should fail gracefully
+    PPOCRProfileSpec missing_spec;
+    std::string miss_err;
+    EXPECT_TRUE(!ModelLocator::ResolvePPOCRFiles("/nonexistent_doctotext_dir", "tiny", missing_spec, &miss_err));
+    EXPECT_TRUE(!miss_err.empty());
+}
+
+void TestCtcDecodeAndFactory() {
+    // CTC decode: blank=0, deduplicate repeats
+    std::vector<std::string> dict = {"blank", "A", "B", "C"};
+    // T=5, C=4 -> classes: 1('A'), 1('A'), 0(blank), 2('B'), 3('C')
+    std::vector<float> logits = {
+        0.1f, 0.9f, 0.0f, 0.0f,
+        0.1f, 0.8f, 0.0f, 0.0f,
+        0.9f, 0.1f, 0.0f, 0.0f,
+        0.0f, 0.1f, 0.95f, 0.0f,
+        0.0f, 0.0f, 0.1f, 0.85f
+    };
+    float conf = 0.0f;
+    const std::string decoded = PPOCRv6Engine::CtcDecode(logits.data(), 5, 4, dict, &conf);
+    EXPECT_EQ(decoded, std::string("ABC"));
+    EXPECT_TRUE(conf > 0.85f);
+
+    // Unsupported engine name
+    OcrBackendConfig bad_cfg;
+    bad_cfg.engine_name = "nonexistent-engine";
+    std::string err;
+    auto bad_eng = OcrEngineFactory::CreateAndInitialize(bad_cfg, &err);
+    EXPECT_TRUE(!bad_eng);
+    EXPECT_TRUE(!err.empty());
+}
+
+void TestRealPPOCRv6AndCApiIntegration() {
+    OcrBackendConfig cfg;
+    cfg.engine_name = "ppocr-v6";
+    cfg.profile = "tiny";
+    cfg.model_dir = TestAsset("models/ppocr_v6");
+    cfg.threads = 2;
+
+    std::string err;
+    auto engine = OcrEngineFactory::CreateAndInitialize(cfg, &err);
+    EXPECT_TRUE(engine != nullptr);
+    if (!engine) {
+        std::cerr << "Engine init error: " << err << "\n";
+        return;
+    }
+
+    // 1. Standalone images across formats (including GIF via stb_image)
+    const std::vector<std::pair<std::string, std::string>> img_cases = {
+        {"tests_img/standalone.png", "The quick brown fox"},
+        {"tests_img/standalone.jpg", "Apache Tika"},
+        {"tests_img/standalone.bmp", "BMP Sample"},
+        {"tests_img/standalone.webp", "WEBP Sample"},
+        {"tests_img/standalone.tiff", "TIFF Sample"},
+        {"tests_img/standalone.gif", "GIF"}
+    };
+    for (const auto& kv : img_cases) {
+        const auto bytes = ReadFileBytes(TestAsset(kv.first));
+        EXPECT_TRUE(!bytes.empty());
+        OcrImageInput input{bytes.data(), bytes.size(), kv.first, false};
+        const OcrResult res = engine->Recognize(input);
+        EXPECT_TRUE(res.success);
+        EXPECT_TRUE(!res.full_text.empty());
+        EXPECT_TRUE(res.full_text.find(kv.second) != std::string::npos);
+    }
+
+    // 2. Solid white image encoded as PNG should be filtered out in embedded mode
+    cv::Mat white(120, 120, CV_8UC3, cv::Scalar(255, 255, 255));
+    std::vector<uint8_t> white_png;
+    cv::imencode(".png", white, white_png);
+    OcrImageInput white_input{white_png.data(), white_png.size(), "word/media/blank.png", true};
+    const OcrResult white_res = engine->Recognize(white_input);
+    EXPECT_TRUE(white_res.success);
+    EXPECT_TRUE(white_res.filtered);
+    EXPECT_TRUE(white_res.full_text.empty());
+
+    // 3. C API end-to-end: scanned PDF with OCR vs without OCR
+    struct Ctx {
+        IOcrEngine* eng;
+    } ctx{engine.get()};
+
+    auto cb = [](const char* name, const char* buf, size_t size, void* ud) -> const char* {
+        auto* c = static_cast<Ctx*>(ud);
+        static thread_local std::string tls;
+        OcrImageInput in{reinterpret_cast<const uint8_t*>(buf), size, name ? name : "", true};
+        const OcrResult r = c->eng->Recognize(in);
+        tls = r.success ? r.full_text : "";
+        return tls.empty() ? nullptr : tls.c_str();
+    };
+
+    {
+        auto* params = doctotext_create_extractor_params();
+        doctotext_extractor_params_set_image_parser_callback(params, cb, &ctx);
+        doctotext_extractor_params_set_parse_document_images(params, 1);
+        doctotext_extractor_params_set_parse_embedded_files(params, 1);
+
+        DocToTextException* exc = nullptr;
+        auto* data = doctotext_process_file(TestAsset("tests_img/scanned_image.pdf").c_str(), params, &exc);
+        EXPECT_TRUE(data != nullptr);
+        if (data) {
+            const char* txt = doctotext_extracted_data_get_text(data);
+            EXPECT_TRUE(txt != nullptr && ImageFilter::CountEffectiveChars(txt) > 0);
+            doctotext_free_extracted_data(data);
+        }
+        if (exc) doctotext_free_exception(exc);
+        doctotext_free_extractor_params(params);
+    }
+
+    // 4. Embedded DOCX: with doc images enabled vs disabled
+    std::string docx_with_img;
+    std::string docx_no_img;
+    for (int parse_img : {1, 0}) {
+        auto* params = doctotext_create_extractor_params();
+        doctotext_extractor_params_set_image_parser_callback(params, cb, &ctx);
+        doctotext_extractor_params_set_parse_document_images(params, parse_img);
+        auto* data = doctotext_process_file(TestAsset("tests_img/embedded_image.docx").c_str(), params, nullptr);
+        EXPECT_TRUE(data != nullptr);
+        if (data) {
+            const char* txt = doctotext_extracted_data_get_text(data);
+            if (parse_img) docx_with_img = txt ? txt : "";
+            else docx_no_img = txt ? txt : "";
+            doctotext_free_extracted_data(data);
+        }
+        doctotext_free_extractor_params(params);
+    }
+    EXPECT_TRUE(docx_with_img.size() > docx_no_img.size());
+
+    // 5. Synthetic 3-frame animated GIF: keyframe extraction + cross-frame dedup
+    auto encode_lzw_frame_pixels = [](const cv::Mat& gray) -> std::vector<uint8_t> {
+        std::vector<uint8_t> bits_bytes;
+        uint32_t acc = 0;
+        int acc_bits = 0;
+        auto push_code = [&](uint32_t code) {
+            acc |= (code << acc_bits);
+            acc_bits += 3;
+            while (acc_bits >= 8) {
+                bits_bytes.push_back(static_cast<uint8_t>(acc & 0xFF));
+                acc >>= 8;
+                acc_bits -= 8;
+            }
+        };
+        const size_t total = static_cast<size_t>(gray.rows) * static_cast<size_t>(gray.cols);
+        push_code(4); // Clear
+        size_t pair_cnt = 0;
+        for (size_t idx = 0; idx < total; ++idx) {
+            const uint8_t px = gray.data[idx] < 128 ? 1 : 0;
+            push_code(px);
+            ++pair_cnt;
+            if (pair_cnt == 2 && idx + 1 < total) {
+                push_code(4); // Keep code width fixed at 3 bits
+                pair_cnt = 0;
+            }
+        }
+        push_code(5); // EOI
+        if (acc_bits > 0) {
+            bits_bytes.push_back(static_cast<uint8_t>(acc & 0xFF));
+        }
+        return bits_bytes;
+    };
+
+    auto make_animated_gif = [&](const std::vector<cv::Mat>& grays) -> std::vector<uint8_t> {
+        std::vector<uint8_t> out;
+        if (grays.empty()) return out;
+        const uint16_t w = static_cast<uint16_t>(grays[0].cols);
+        const uint16_t h = static_cast<uint16_t>(grays[0].rows);
+        auto push_u16 = [&](uint16_t v) {
+            out.push_back(static_cast<uint8_t>(v & 0xFF));
+            out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        };
+        // Header GIF89a + LSD (GCT flag=1, color res=1, size=1 -> 4 entries)
+        const char* hdr = "GIF89a";
+        out.insert(out.end(), hdr, hdr + 6);
+        push_u16(w);
+        push_u16(h);
+        out.push_back(0x91);
+        out.push_back(0x00);
+        out.push_back(0x00);
+        // 4-color GCT: 0=white, 1=black, 2=white, 3=white
+        const uint8_t gct[12] = {255, 255, 255, 0, 0, 0, 255, 255, 255, 255, 255, 255};
+        out.insert(out.end(), gct, gct + 12);
+        // Netscape loop extension
+        const uint8_t netscape[] = {0x21, 0xFF, 0x0B, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0',
+                                    0x03, 0x01, 0x00, 0x00, 0x00};
+        out.insert(out.end(), netscape, netscape + sizeof(netscape));
+
+        for (const auto& g : grays) {
+            const uint8_t gce[] = {0x21, 0xF9, 0x04, 0x04, 0x14, 0x00, 0x00, 0x00};
+            out.insert(out.end(), gce, gce + sizeof(gce));
+            out.push_back(0x2C);
+            push_u16(0);
+            push_u16(0);
+            push_u16(w);
+            push_u16(h);
+            out.push_back(0x00);
+            out.push_back(0x02); // LZW min code size = 2
+            const auto lzw = encode_lzw_frame_pixels(g);
+            for (size_t off = 0; off < lzw.size(); off += 255) {
+                const uint8_t chunk = static_cast<uint8_t>(std::min<size_t>(255, lzw.size() - off));
+                out.push_back(chunk);
+                out.insert(out.end(), lzw.begin() + static_cast<ptrdiff_t>(off),
+                           lzw.begin() + static_cast<ptrdiff_t>(off + chunk));
+            }
+            out.push_back(0x00);
+        }
+        out.push_back(0x3B);
+        return out;
+    };
+
+    {
+        cv::Mat f0(180, 420, CV_8UC1, cv::Scalar(255));
+        cv::putText(f0, "HELLO 2025", cv::Point(30, 65), cv::FONT_HERSHEY_SIMPLEX, 1.3, cv::Scalar(0), 3, cv::LINE_AA);
+        cv::Mat f1 = f0.clone(); // duplicate frame should be skipped/deduped
+        cv::Mat f2 = f0.clone();
+        cv::putText(f2, "FRAME TWO", cv::Point(30, 140), cv::FONT_HERSHEY_SIMPLEX, 1.3, cv::Scalar(0), 3, cv::LINE_AA);
+
+        const auto gif_bytes = make_animated_gif({f0, f1, f2});
+        OcrImageInput gif_in{gif_bytes.data(), gif_bytes.size(), "animated_test.gif", false};
+        const OcrResult gif_res = engine->Recognize(gif_in);
+        EXPECT_TRUE(gif_res.success);
+        const size_t first_hello = gif_res.full_text.find("HELLO 2025");
+        EXPECT_TRUE(first_hello != std::string::npos);
+        if (first_hello != std::string::npos) {
+            EXPECT_TRUE(gif_res.full_text.find("HELLO 2025", first_hello + 1) == std::string::npos);
+        }
+        EXPECT_TRUE(gif_res.full_text.find("FRAME TWO") != std::string::npos);
+    }
+
+    // 6. Two-column reading order (XY-Cut) + multi-row table tab separation
+    {
+        cv::Mat two_col(360, 820, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(two_col, "MAIN DOCUMENT HEADER", cv::Point(180, 48), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(two_col, "Left column alpha", cv::Point(30, 120), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(two_col, "Left column beta", cv::Point(30, 180), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(two_col, "Left column gamma", cv::Point(30, 240), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(two_col, "Right column first", cv::Point(470, 120), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(two_col, "Right column second", cv::Point(470, 180), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(two_col, "Right column third", cv::Point(470, 240), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+
+        std::vector<uint8_t> two_col_png;
+        cv::imencode(".png", two_col, two_col_png);
+        OcrImageInput col_in{two_col_png.data(), two_col_png.size(), "two_col.png", false};
+        const OcrResult col_res = engine->Recognize(col_in);
+        EXPECT_TRUE(col_res.success);
+        const size_t p_hdr = col_res.full_text.find("MAIN DOCUMENT");
+        const size_t p_l3 = col_res.full_text.find("Left column gamma");
+        const size_t p_r1 = col_res.full_text.find("Right column first");
+        EXPECT_TRUE(p_hdr != std::string::npos);
+        EXPECT_TRUE(p_l3 != std::string::npos);
+        EXPECT_TRUE(p_r1 != std::string::npos);
+        EXPECT_TRUE(p_hdr < p_l3 && p_l3 < p_r1);
+
+        cv::Mat tbl(260, 760, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(tbl, "Name", cv::Point(30, 60), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Role", cv::Point(250, 60), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "City", cv::Point(470, 60), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Zone", cv::Point(640, 60), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Alice", cv::Point(30, 130), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Lead", cv::Point(250, 130), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Paris", cv::Point(470, 130), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "EU", cv::Point(640, 130), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Bob", cv::Point(30, 200), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Dev", cv::Point(250, 200), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "Tokyo", cv::Point(470, 200), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+        cv::putText(tbl, "AP", cv::Point(640, 200), cv::FONT_HERSHEY_SIMPLEX, 0.8, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+
+        std::vector<uint8_t> tbl_png;
+        cv::imencode(".png", tbl, tbl_png);
+        OcrImageInput tbl_in{tbl_png.data(), tbl_png.size(), "table.png", false};
+        const OcrResult tbl_res = engine->Recognize(tbl_in);
+        EXPECT_TRUE(tbl_res.success);
+        EXPECT_TRUE(tbl_res.full_text.find('\t') != std::string::npos);
+        const size_t p_alice = tbl_res.full_text.find("Alice");
+        const size_t p_paris = tbl_res.full_text.find("Paris");
+        const size_t p_bob = tbl_res.full_text.find("Bob");
+        EXPECT_TRUE(p_alice != std::string::npos && p_paris != std::string::npos && p_bob != std::string::npos);
+        EXPECT_TRUE(p_alice < p_paris && p_paris < p_bob);
+    }
+
+    // 7. Skewed document deskew (Scheme A default), wired-table cell grouping, and auto_rotate 360-deg mode
+    {
+        const auto rot_bytes = ReadFileBytes(TestAsset("tests_img/rotated_mixed.png"));
+        EXPECT_TRUE(!rot_bytes.empty());
+        const OcrResult rot_res = engine->Recognize({rot_bytes.data(), rot_bytes.size(), "rotated_mixed.png", false});
+        EXPECT_TRUE(rot_res.success);
+        const size_t p_top = rot_res.full_text.find("Its had resolving");
+        const size_t p_bot = rot_res.full_text.find("Effect if in up");
+        EXPECT_TRUE(p_top != std::string::npos);
+        EXPECT_TRUE(p_bot != std::string::npos);
+        EXPECT_TRUE(p_top < p_bot);
+
+        const auto grid_bytes = ReadFileBytes(TestAsset("tests_img/table_multicolumn.png"));
+        EXPECT_TRUE(!grid_bytes.empty());
+        const OcrResult grid_res = engine->Recognize({grid_bytes.data(), grid_bytes.size(), "table_multicolumn.png", false});
+        EXPECT_TRUE(grid_res.success);
+        EXPECT_TRUE(grid_res.full_text.find("Disability Category\tParticipants\tBallots Completed") != std::string::npos);
+        const size_t p_lv = grid_res.full_text.find("Low Vision\t5\t2\t3");
+        EXPECT_TRUE(p_lv != std::string::npos);
+        if (p_lv != std::string::npos) {
+            const size_t nl = grid_res.full_text.find('\n', p_lv);
+            const std::string lv_row = grid_res.full_text.substr(p_lv, nl == std::string::npos ? nl : (nl - p_lv));
+            EXPECT_TRUE(lv_row.find("(97.7%, n=3)") != std::string::npos);
+            EXPECT_TRUE(lv_row.find("(1934 sec, n=2)") != std::string::npos);
+        }
+
+        // Enhanced 360-deg auto_rotate mode
+        OcrBackendConfig rot_cfg = cfg;
+        rot_cfg.extra_opts["auto_rotate"] = "1";
+        std::string rot_err;
+        auto rot_eng = OcrEngineFactory::CreateAndInitialize(rot_cfg, &rot_err);
+        EXPECT_TRUE(rot_eng != nullptr);
+        if (rot_eng) {
+            const cv::Mat cdoc = cv::imread(TestAsset("tests_img/chinese_doc.jpeg"));
+            EXPECT_TRUE(!cdoc.empty());
+            for (int deg : {cv::ROTATE_180, cv::ROTATE_90_CLOCKWISE, cv::ROTATE_90_COUNTERCLOCKWISE}) {
+                cv::Mat rimg;
+                cv::rotate(cdoc, rimg, deg);
+                std::vector<uint8_t> rbuf;
+                cv::imencode(".png", rimg, rbuf);
+                const OcrResult rres = rot_eng->Recognize({rbuf.data(), rbuf.size(), "rot.png", false});
+                EXPECT_TRUE(rres.success);
+                EXPECT_TRUE(rres.full_text.find("新鲜甘草") != std::string::npos);
+            }
+        }
+    }
+
+    // 8. Unload & re-initialize lifecycle
+    engine->Unload();
+    EXPECT_TRUE(engine->Initialize(cfg, &err));
+    doctotext_set_unzip_command(nullptr);
+}
+
+} // namespace
+
+int main() {
+    TestImageFilterHeaders();
+    TestImageFilterPolicies();
+    TestModelLocatorAndIni();
+    TestCtcDecodeAndFactory();
+    TestRealPPOCRv6AndCApiIntegration();
+
+    if (g_failures == 0) {
+        std::cout << "[PASS] All doctotext-enh unit and integration tests passed.\n";
+        return 0;
+    }
+    std::cerr << "[FAIL] " << g_failures << " assertion(s) failed.\n";
+    return 1;
+}

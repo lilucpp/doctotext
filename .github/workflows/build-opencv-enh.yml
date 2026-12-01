@@ -1,0 +1,184 @@
+name: Build Minimal Static OpenCV for doctotext-enh
+
+on:
+  workflow_dispatch:
+    inputs:
+      opencv_version:
+        description: 'OpenCV release version tag to build'
+        required: true
+        default: '4.10.0'
+        type: string
+      release_tag:
+        description: 'Target GitHub Release tag for prebuilt third-party archives'
+        required: true
+        default: 'v3rdparty-deps'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-opencv-linux:
+    name: Build OpenCV Minimal Static (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake ninja-build zlib1g-dev zstd curl
+
+      - name: Download and Compile OpenCV ${{ inputs.opencv_version }}
+        run: |
+          VER="${{ inputs.opencv_version }}"
+          mkdir -p /tmp/ocv && cd /tmp/ocv
+          curl -L --fail --retry 3 -o "opencv-${VER}.tar.gz" \
+            "https://github.com/opencv/opencv/archive/refs/tags/${VER}.tar.gz"
+          tar -xzf "opencv-${VER}.tar.gz"
+
+          cmake -B /tmp/ocv/build -S "/tmp/ocv/opencv-${VER}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/tmp/ocv/install \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_LIST=core,imgproc,imgcodecs \
+            -DBUILD_ZLIB=OFF \
+            -DBUILD_JPEG=ON -DWITH_JPEG=ON \
+            -DBUILD_PNG=ON -DWITH_PNG=ON \
+            -DBUILD_TIFF=ON -DWITH_TIFF=ON \
+            -DBUILD_WEBP=ON -DWITH_WEBP=ON \
+            -DWITH_GDAL=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_ADE=OFF \
+            -DWITH_PROTOBUF=OFF -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF \
+            -DWITH_OPENEXR=OFF -DWITH_JASPER=OFF -DWITH_OPENJPEG=OFF \
+            -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_V4L=OFF -DWITH_1394=OFF \
+            -DWITH_CUDA=OFF -DWITH_OPENCL=OFF -DWITH_LAPACK=OFF -DWITH_EIGEN=OFF \
+            -DWITH_TBB=OFF -DWITH_OPENMP=OFF \
+            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF \
+            -DBUILD_opencv_apps=OFF -DBUILD_DOCS=OFF -DOPENCV_GENERATE_PKGCONFIG=OFF
+
+          cmake --build /tmp/ocv/build -j"$(nproc)"
+          cmake --install /tmp/ocv/build
+          rm -rf /tmp/ocv/install/share/opencv4/haarcascades /tmp/ocv/install/share/opencv4/lbpcascades
+          find /tmp/ocv/install -maxdepth 4 -name "OpenCVConfig.cmake"
+          du -sh /tmp/ocv/install
+
+      - name: Pack Archive (.tar.zst)
+        run: |
+          VER="${{ inputs.opencv_version }}"
+          ARCHIVE="${{ github.workspace }}/opencv-${VER}-minimal-${{ matrix.platform }}.tar.zst"
+          tar --zstd -C /tmp/ocv/install -cf "${ARCHIVE}" .
+          ls -lh "${ARCHIVE}"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencv-minimal-${{ matrix.platform }}
+          path: opencv-*-minimal-${{ matrix.platform }}.tar.zst
+
+  build-opencv-windows:
+    name: Build OpenCV Minimal Static (windows-x64)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Setup MSYS2 MINGW64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-zlib
+            curl
+            zstd
+          update: true
+
+      - name: Download and Compile OpenCV ${{ inputs.opencv_version }}
+        run: |
+          VER="${{ inputs.opencv_version }}"
+          mkdir -p /tmp/ocv && cd /tmp/ocv
+          curl -L --fail --retry 3 -o "opencv-${VER}.tar.gz" \
+            "https://github.com/opencv/opencv/archive/refs/tags/${VER}.tar.gz"
+          tar -xzf "opencv-${VER}.tar.gz"
+
+          cmake -B /tmp/ocv/build -S "/tmp/ocv/opencv-${VER}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/tmp/ocv/install \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DZLIB_ROOT=/mingw64 \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_LIST=core,imgproc,imgcodecs \
+            -DBUILD_ZLIB=OFF \
+            -DBUILD_JPEG=ON -DWITH_JPEG=ON \
+            -DBUILD_PNG=ON -DWITH_PNG=ON \
+            -DBUILD_TIFF=ON -DWITH_TIFF=ON \
+            -DBUILD_WEBP=ON -DWITH_WEBP=ON \
+            -DWITH_GDAL=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_ADE=OFF \
+            -DWITH_PROTOBUF=OFF -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF \
+            -DWITH_OPENEXR=OFF -DWITH_JASPER=OFF -DWITH_OPENJPEG=OFF \
+            -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_V4L=OFF -DWITH_1394=OFF \
+            -DWITH_CUDA=OFF -DWITH_OPENCL=OFF -DWITH_LAPACK=OFF -DWITH_EIGEN=OFF \
+            -DWITH_TBB=OFF -DWITH_OPENMP=OFF \
+            -DWITH_MSMF=OFF -DWITH_DSHOW=OFF -DWITH_WIN32UI=OFF -DWITH_DIRECTX=OFF \
+            -DOPENCV_ENABLE_ALLOCATOR_STATS=OFF \
+            -DCMAKE_CXX_FLAGS="-Wno-attributes" \
+            -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF \
+            -DBUILD_opencv_apps=OFF -DBUILD_DOCS=OFF -DOPENCV_GENERATE_PKGCONFIG=OFF
+
+          cmake --build /tmp/ocv/build -j4
+          cmake --install /tmp/ocv/build
+          rm -rf /tmp/ocv/install/etc /tmp/ocv/install/share/opencv4/haarcascades /tmp/ocv/install/share/opencv4/lbpcascades
+          find /tmp/ocv/install -maxdepth 4 -name "OpenCVConfig.cmake"
+          du -sh /tmp/ocv/install
+
+      - name: Pack Archive (.tar.zst)
+        run: |
+          VER="${{ inputs.opencv_version }}"
+          ARCHIVE="$(cygpath -u "${{ github.workspace }}")/opencv-${VER}-minimal-windows-x64.tar.zst"
+          tar --zstd -C /tmp/ocv/install -cf "${ARCHIVE}" .
+          ls -lh "${ARCHIVE}"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencv-minimal-windows-x64
+          path: opencv-*-minimal-windows-x64.tar.zst
+
+  publish-opencv:
+    name: Publish to Release (${{ inputs.release_tag }})
+    needs: [build-opencv-linux, build-opencv-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download built OpenCV archives
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          ls -lh artifacts/
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifacts/*.tar.zst --repo "$GH_REPO" --clobber
+          else
+            gh release create "$RELEASE_TAG" artifacts/*.tar.zst \
+              --repo "$GH_REPO" \
+              --target "$TARGET_SHA" \
+              --title "Prebuilt Third-Party Dependencies ($RELEASE_TAG)" \
+              --notes "Prebuilt third-party dependencies including minimal static OpenCV for doctotext-enh."
+          fi

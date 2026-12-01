@@ -1,0 +1,270 @@
+#include "image_filter.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <opencv2/imgproc.hpp>
+
+namespace doctotext_enh {
+namespace ocr {
+
+ImageFilter::ImageFilter(FilterOptions options) : options_(options) {}
+
+FilterDecision ImageFilter::CheckDimensions(int width, int height) const {
+    if (width <= 0 || height <= 0) {
+        return FilterDecision::kUnreadable;
+    }
+    if (options_.min_side > 0 && width < options_.min_side && height < options_.min_side) {
+        return FilterDecision::kTooSmallIconOrThumbnail;
+    }
+    const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (options_.max_image_pixels > 0 && pixels > options_.max_image_pixels) {
+        return FilterDecision::kTooManyPixels;
+    }
+    if (options_.max_aspect_ratio > 0.0f) {
+        const float aspect = static_cast<float>(width) / static_cast<float>(height);
+        if (aspect > options_.max_aspect_ratio || aspect < (1.0f / options_.max_aspect_ratio)) {
+            return FilterDecision::kExtremeAspectRatioStrip;
+        }
+    }
+    return FilterDecision::kPass;
+}
+
+FilterDecision ImageFilter::PrecheckBuffer(const std::string& image_name, const uint8_t* buf, size_t bytes) const {
+    if (options_.filter_cache_thumbnails && IsCacheOrThumbnailPath(image_name)) {
+        return FilterDecision::kIconOrThumbnailPath;
+    }
+    if (!buf || bytes == 0) {
+        return FilterDecision::kUnreadable;
+    }
+    if (options_.max_file_size > 0 && bytes > options_.max_file_size) {
+        return FilterDecision::kFileTooLarge;
+    }
+    const ImageDimension dim = ProbeBufferDimensions(buf, bytes);
+    if (dim.valid) {
+        return CheckDimensions(dim.width, dim.height);
+    }
+    return FilterDecision::kPass;
+}
+
+bool ImageFilter::IsCacheOrThumbnailPath(const std::string& image_name) {
+    std::string lower = image_name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::replace(lower.begin(), lower.end(), '\\', '/');
+
+    static const char* kPathKeywords[] = {
+        "/weappicon/", "/thumb/", "/thumbs/", "/emoji/", "/emojis/",
+        "/emoticon/", "/emoticons/", "/avatar/", "/avatars/"
+    };
+    for (const char* kw : kPathKeywords) {
+        if (lower.find(kw) != std::string::npos) {
+            return true;
+        }
+    }
+    return lower.find("_thumb.") != std::string::npos ||
+           lower.find("_thumbnail.") != std::string::npos;
+}
+
+size_t ImageFilter::CountEffectiveChars(const std::string& text) {
+    size_t count = 0;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        size_t seq_len = 1;
+        if (c >= 0xF0) {
+            seq_len = 4;
+        } else if (c >= 0xE0) {
+            seq_len = 3;
+        } else if (c >= 0xC0) {
+            seq_len = 2;
+        }
+
+        if (seq_len == 1) {
+            if (!std::isspace(c) && !std::ispunct(c) && c != '`' && c != '~' && c != '^') {
+                ++count;
+            }
+        } else if (seq_len == 3 && i + 2 < text.size()) {
+            const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(text[i + 2]);
+            bool is_cjk_punct = false;
+            if (c == 0xEF && c1 == 0xBC && c2 >= 0x81 && c2 <= 0x9F) {
+                is_cjk_punct = true;
+            } else if (c == 0xE3 && c1 == 0x80 && c2 >= 0x81 && c2 <= 0x8F) {
+                is_cjk_punct = true;
+            }
+            if (!is_cjk_punct) {
+                ++count;
+            }
+        } else {
+            ++count;
+        }
+        i += seq_len;
+    }
+    return count;
+}
+
+cv::Mat ImageFilter::NormalizeToBgr(const cv::Mat& src) {
+    if (src.empty()) {
+        return cv::Mat();
+    }
+    cv::Mat img8;
+    if (src.depth() == CV_16U) {
+        src.convertTo(img8, CV_8U, 255.0 / 65535.0);
+    } else if (src.depth() != CV_8U) {
+        src.convertTo(img8, CV_8U);
+    } else {
+        img8 = src;
+    }
+
+    if (img8.channels() == 3) {
+        return img8;
+    }
+    if (img8.channels() == 1) {
+        cv::Mat bgr;
+        cv::cvtColor(img8, bgr, cv::COLOR_GRAY2BGR);
+        return bgr;
+    }
+    if (img8.channels() == 4) {
+        // Composite BGRA onto solid white so dark text on transparent backgrounds stays readable.
+        cv::Mat bgr(img8.size(), CV_8UC3);
+        for (int y = 0; y < img8.rows; ++y) {
+            const cv::Vec4b* sp = img8.ptr<cv::Vec4b>(y);
+            cv::Vec3b* dp = bgr.ptr<cv::Vec3b>(y);
+            for (int x = 0; x < img8.cols; ++x) {
+                const uint8_t a = sp[x][3];
+                if (a == 255) {
+                    dp[x] = cv::Vec3b(sp[x][0], sp[x][1], sp[x][2]);
+                } else if (a == 0) {
+                    dp[x] = cv::Vec3b(255, 255, 255);
+                } else {
+                    const int inv = 255 - a;
+                    dp[x][0] = static_cast<uint8_t>((sp[x][0] * a + 255 * inv + 127) / 255);
+                    dp[x][1] = static_cast<uint8_t>((sp[x][1] * a + 255 * inv + 127) / 255);
+                    dp[x][2] = static_cast<uint8_t>((sp[x][2] * a + 255 * inv + 127) / 255);
+                }
+            }
+        }
+        return bgr;
+    }
+    return cv::Mat();
+}
+
+FilterDecision ImageFilter::CheckDecodedImage(const cv::Mat& bgr_image) const {
+    if (bgr_image.empty()) {
+        return FilterDecision::kUnreadable;
+    }
+    const FilterDecision dim_decision = CheckDimensions(bgr_image.cols, bgr_image.rows);
+    if (dim_decision != FilterDecision::kPass) {
+        return dim_decision;
+    }
+
+    cv::Scalar mean;
+    cv::Scalar stddev;
+    cv::meanStdDev(bgr_image, mean, stddev);
+    if (bgr_image.channels() == 1) {
+        if (stddev[0] < options_.min_std_dev) {
+            return FilterDecision::kSolidColorOrBlank;
+        }
+    } else if (stddev[0] < options_.min_std_dev &&
+               stddev[1] < options_.min_std_dev &&
+               stddev[2] < options_.min_std_dev) {
+        return FilterDecision::kSolidColorOrBlank;
+    }
+    return FilterDecision::kPass;
+}
+
+ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t bytes) {
+    ImageDimension dim;
+    if (!buf || bytes < 10) {
+        return dim;
+    }
+
+    // PNG: 89 50 4E 47 0D 0A 1A 0A -> IHDR width/height at offsets 16..23
+    if (bytes >= 24 && buf[0] == 0x89 && buf[1] == 'P' && buf[2] == 'N' && buf[3] == 'G') {
+        dim.width = (buf[16] << 24) | (buf[17] << 16) | (buf[18] << 8) | buf[19];
+        dim.height = (buf[20] << 24) | (buf[21] << 16) | (buf[22] << 8) | buf[23];
+        dim.valid = (dim.width > 0 && dim.height > 0);
+        return dim;
+    }
+
+    // BMP: 'BM'
+    if (bytes >= 26 && buf[0] == 'B' && buf[1] == 'M') {
+        dim.width = buf[18] | (buf[19] << 8) | (buf[20] << 16) | (buf[21] << 24);
+        const int32_t raw_h = static_cast<int32_t>(
+            buf[22] | (buf[23] << 8) | (buf[24] << 16) | (buf[25] << 24));
+        dim.height = (raw_h == INT32_MIN) ? 0 : std::abs(raw_h);
+        dim.valid = (dim.width > 0 && dim.height > 0);
+        return dim;
+    }
+
+    // GIF: GIF87a / GIF89a
+    if (bytes >= 10 && buf[0] == 'G' && buf[1] == 'I' && buf[2] == 'F') {
+        dim.width = buf[6] | (buf[7] << 8);
+        dim.height = buf[8] | (buf[9] << 8);
+        dim.valid = (dim.width > 0 && dim.height > 0);
+        return dim;
+    }
+
+    // WebP: RIFF .... WEBP
+    if (bytes >= 30 && buf[0] == 'R' && buf[1] == 'I' && buf[2] == 'F' && buf[3] == 'F' &&
+        buf[8] == 'W' && buf[9] == 'E' && buf[10] == 'B' && buf[11] == 'P') {
+        if (buf[12] == 'V' && buf[13] == 'P' && buf[14] == '8' && buf[15] == ' ') {
+            dim.width = (buf[26] | (buf[27] << 8)) & 0x3FFF;
+            dim.height = (buf[28] | (buf[29] << 8)) & 0x3FFF;
+            dim.valid = (dim.width > 0 && dim.height > 0);
+            return dim;
+        }
+        if (buf[12] == 'V' && buf[13] == 'P' && buf[14] == '8' && buf[15] == 'L' && bytes >= 25) {
+            const uint32_t b0 = buf[21], b1 = buf[22], b2 = buf[23], b3 = buf[24];
+            dim.width = static_cast<int>(1U + (((b1 & 0x3FU) << 8U) | b0));
+            dim.height = static_cast<int>(1U + (((b3 & 0x0FU) << 10U) | (b2 << 2U) | ((b1 & 0xC0U) >> 6U)));
+            dim.valid = (dim.width > 0 && dim.height > 0);
+            return dim;
+        }
+        if (buf[12] == 'V' && buf[13] == 'P' && buf[14] == '8' && buf[15] == 'X' && bytes >= 30) {
+            dim.width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+            dim.height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+            dim.valid = (dim.width > 0 && dim.height > 0);
+            return dim;
+        }
+    }
+
+    // JPEG: scan SOF markers
+    if (bytes >= 4 && buf[0] == 0xFF && buf[1] == 0xD8) {
+        size_t offset = 2;
+        while (offset + 4 <= bytes) {
+            if (buf[offset] != 0xFF) {
+                ++offset;
+                continue;
+            }
+            const uint8_t marker = buf[offset + 1];
+            if (marker == 0xFF || marker == 0x00) {
+                ++offset;
+                continue;
+            }
+            if (marker == 0xD9 || marker == 0xDA) {
+                break;
+            }
+            const uint16_t seg_len = static_cast<uint16_t>((buf[offset + 2] << 8) | buf[offset + 3]);
+            if ((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) ||
+                (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
+                if (offset + 9 <= bytes) {
+                    dim.height = (buf[offset + 5] << 8) | buf[offset + 6];
+                    dim.width = (buf[offset + 7] << 8) | buf[offset + 8];
+                    dim.valid = (dim.width > 0 && dim.height > 0);
+                    return dim;
+                }
+                break;
+            }
+            if (seg_len < 2) {
+                break;
+            }
+            offset += 2 + seg_len;
+        }
+    }
+
+    return dim;
+}
+
+} // namespace ocr
+} // namespace doctotext_enh

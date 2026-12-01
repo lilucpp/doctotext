@@ -34,6 +34,7 @@
 
 #include "doctotext_c_api.h"
 
+#include "doctotext_unzip.h"
 #include "exception.h"
 #include <iostream>
 #include <fstream>
@@ -1083,6 +1084,11 @@ const char* DOCTOTEXT_CALL doctotext_detect_file_encoding(const char* file_name)
 		return "UTF-8";
 
 	return doctotext_detect_encoding(sample, nread);
+}
+
+void DOCTOTEXT_CALL doctotext_set_unzip_command(const char* command)
+{
+	DocToTextUnzip::setUnzipCommand(command ? std::string(command) : std::string());
 }
 
 }

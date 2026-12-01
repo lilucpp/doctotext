@@ -1,0 +1,255 @@
+name: Build and Release doctotext-enh
+
+on:
+  push:
+    branches: [ master, main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  build-enh-linux-x86_64:
+    name: doctotext-enh Linux (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential pkg-config cmake ninja-build \
+            libxml2-dev zlib1g-dev zstd doxygen curl
+
+      - name: Build core libdoctotext
+        run: RUN_TESTS=0 make -j4
+
+      - name: Fetch OpenCV & ONNX Runtime
+        run: |
+          if ! python3 scripts/fetch_enh_deps.py --platform linux-x86_64 --repo "${{ github.repository }}"; then
+            echo "::notice::Minimal static OpenCV not found in release; falling back to system libopencv-dev."
+            sudo apt-get install -y -qq libopencv-dev
+            python3 scripts/fetch_enh_deps.py --platform linux-x86_64 --ort-only
+          fi
+
+      - name: Build and Run Unit/Integration Tests
+        run: |
+          cmake -S enh -B enh/build_test -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_ENH_TESTS=ON
+          cmake --build enh/build_test -j4
+          ctest --test-dir enh/build_test --output-on-failure
+
+      - name: Package doctotext-enh (linux-x86_64)
+        run: |
+          chmod +x scripts/package_enh_linux.sh
+          BUILD_CORE=0 SKIP_DEPS_FETCH=1 ./scripts/package_enh_linux.sh linux-x86_64
+
+      - name: Smoke Test Package in Clean Ubuntu Container
+        run: |
+          docker run --rm \
+            -v "$(pwd)/dist:/dist:ro" \
+            -v "$(pwd)/tests_img:/tests_img:ro" \
+            ubuntu:24.04 bash -ec '
+              set -euo pipefail
+              mkdir -p /tmp/pkg
+              tar -xzf /dist/doctotext-enh-linux-x86_64.tar.gz -C /tmp/pkg
+              cd /tmp/pkg/doctotext-enh-linux-x86_64
+              ./doctotext-enh --version
+              ./doctotext-enh /tests_img/standalone.png | grep -qE "[A-Za-z0-9]"
+              ./doctotext-enh /tests_img/scanned_image.pdf | grep -qE "[A-Za-z0-9]"
+              ./doctotext-enh --no-ocr /tests_img/embedded_image.docx > /dev/null
+            '
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: doctotext-enh-linux-x86_64
+          path: dist/doctotext-enh-linux-x86_64.tar.gz
+
+  build-enh-linux-arm64:
+    name: doctotext-enh Linux (arm64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential autoconf automake autotools-dev libtool libtool-bin \
+            pkg-config cmake ninja-build doxygen zstd curl \
+            libxml2-dev zlib1g-dev libmimetic-dev libhtmlcxx-dev libgsf-1-dev libglib2.0-dev
+
+      - name: Build ARM64 core dependencies (wv2 & libcharsetdetect)
+        run: |
+          git clone --depth 1 https://github.com/batterseapower/libcharsetdetect.git /tmp/libcharsetdetect
+          sed -i 's/defined(__x86_64__)/defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__)/g' /tmp/libcharsetdetect/nspr-emu/prcpucfg_linux.h
+          cmake -S /tmp/libcharsetdetect -B /tmp/libcharsetdetect/build -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          cmake --build /tmp/libcharsetdetect/build -j4
+          mkdir -p 3rdparty/libcharsetdetect/include 3rdparty/libcharsetdetect/lib
+          cp /tmp/libcharsetdetect/charsetdetect.h 3rdparty/libcharsetdetect/include/
+          find /tmp/libcharsetdetect -name "libcharsetdetect.*" -exec cp -a {} 3rdparty/libcharsetdetect/lib/ \;
+          touch 3rdparty/libcharsetdetect
+
+          git clone --depth 1 https://github.com/TidyHuang/WV2.git /tmp/wv2
+          cd /tmp/wv2
+          chmod +x configure
+          cp -f /usr/share/misc/config.guess config.guess || true
+          cp -f /usr/share/misc/config.sub config.sub || true
+          sed -i 's/x86_64:Linux:\*:\*)/x86_64:Linux:\*:\* | aarch64:Linux:\*:\* | arm64:Linux:\*:\*)/g' config.guess || true
+          sed -i 's/i\*86 | x86_64)/i*86 | x86_64 | aarch64 | arm64)/g' config.sub || true
+          sed -i 's/| x86-\* | x86_64-\*/| x86-* | x86_64-* | aarch64-* | arm64-*/g' config.sub || true
+          ./configure --enable-static --disable-shared CFLAGS="-fPIC" CXXFLAGS="-fPIC"
+          make -j4
+          cd -
+          mkdir -p 3rdparty/wv2/include/wv2 3rdparty/wv2/lib
+          cp -r /tmp/wv2/src/wv2/* 3rdparty/wv2/include/wv2/ || cp -r /tmp/wv2/src/*.h 3rdparty/wv2/include/wv2/ || true
+          cp /tmp/wv2/src/.libs/libwv2.a 3rdparty/wv2/lib/
+          curl -s -f -L https://github.com/lilucpp/doctotext/releases/download/v3rdparty-deps/wv2-0.2.3_patched_4-private_headers.tar.bz2 | tar -xj --strip-components=1 -C 3rdparty/wv2/include/wv2/ || true
+          touch 3rdparty/wv2
+
+          mkdir -p 3rdparty/mimetic/include 3rdparty/mimetic/lib 3rdparty/htmlcxx/include 3rdparty/htmlcxx/lib
+          touch 3rdparty/mimetic 3rdparty/htmlcxx
+
+      - name: Build core libdoctotext
+        run: RUN_TESTS=0 ARCH=aarch64-linux make -j4
+
+      - name: Fetch OpenCV & ONNX Runtime
+        run: |
+          if ! python3 scripts/fetch_enh_deps.py --platform linux-arm64 --repo "${{ github.repository }}"; then
+            echo "::notice::Minimal static OpenCV (arm64) not found in release; falling back to system libopencv-dev."
+            sudo apt-get install -y -qq libopencv-dev
+            python3 scripts/fetch_enh_deps.py --platform linux-arm64 --ort-only
+          fi
+
+      - name: Build and Run Unit/Integration Tests
+        run: |
+          cmake -S enh -B enh/build_test -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_ENH_TESTS=ON
+          cmake --build enh/build_test -j4
+          ctest --test-dir enh/build_test --output-on-failure
+
+      - name: Package doctotext-enh (linux-arm64)
+        run: |
+          chmod +x scripts/package_enh_linux.sh
+          BUILD_CORE=0 SKIP_DEPS_FETCH=1 ARCH=aarch64-linux ./scripts/package_enh_linux.sh linux-arm64
+
+      - name: Smoke Test Package in Clean Ubuntu ARM64 Container
+        run: |
+          docker run --rm \
+            -v "$(pwd)/dist:/dist:ro" \
+            -v "$(pwd)/tests_img:/tests_img:ro" \
+            ubuntu:24.04 bash -ec '
+              set -euo pipefail
+              mkdir -p /tmp/pkg
+              tar -xzf /dist/doctotext-enh-linux-arm64.tar.gz -C /tmp/pkg
+              cd /tmp/pkg/doctotext-enh-linux-arm64
+              ./doctotext-enh --version
+              ./doctotext-enh /tests_img/standalone.png | grep -qE "[A-Za-z0-9]"
+              ./doctotext-enh /tests_img/scanned_image.pdf | grep -qE "[A-Za-z0-9]"
+              ./doctotext-enh --no-ocr /tests_img/embedded_image.docx > /dev/null
+            '
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: doctotext-enh-linux-arm64
+          path: dist/doctotext-enh-linux-arm64.tar.gz
+
+  build-enh-windows-x64:
+    name: doctotext-enh Windows (x64)
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MINGW64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            git
+            base-devel
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+            doxygen
+            unzip
+            zip
+            zstd
+          update: true
+
+      - name: Build core doctotext.dll
+        run: RUN_TESTS=0 ARCH=win64 make -j4
+
+      - name: Fetch OpenCV & ONNX Runtime
+        run: |
+          if ! python3 scripts/fetch_enh_deps.py --platform windows-x64 --repo "${{ github.repository }}"; then
+            echo "::notice::Minimal static OpenCV (win64) not found in release; falling back to MSYS2 opencv."
+            pacman -S --noconfirm --needed mingw-w64-x86_64-opencv
+            python3 scripts/fetch_enh_deps.py --platform windows-x64 --ort-only
+          fi
+
+      - name: Build and Run Unit/Integration Tests
+        run: |
+          cmake -S enh -B enh/build_test -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_ENH_TESTS=ON
+          cmake --build enh/build_test -j4
+          cp -p build/*.dll enh/build_test/
+          cp -p enh/third_party/onnxruntime/windows-x64/lib/*.dll enh/build_test/
+          ctest --test-dir enh/build_test --output-on-failure
+
+      - name: Package doctotext-enh (windows-x64)
+        run: |
+          chmod +x scripts/package_enh_win64.sh
+          BUILD_CORE=0 SKIP_DEPS_FETCH=1 ./scripts/package_enh_win64.sh
+
+      - name: Smoke Test Packaged Windows Binary (Stripped PATH)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path (Get-Location) "dist\doctotext-enh-windows-x64"
+          $origPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+            & "$stage\doctotext-enh.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "doctotext-enh.exe --version failed" }
+            $pngOut = & "$stage\doctotext-enh.exe" (Join-Path (Get-Location) "tests_img\standalone.png")
+            if ($LASTEXITCODE -ne 0 -or -not ($pngOut -join "`n")) { throw "standalone.png OCR failed" }
+            $pdfOut = & "$stage\doctotext-enh.exe" (Join-Path (Get-Location) "tests_img\scanned_image.pdf")
+            if ($LASTEXITCODE -ne 0 -or -not ($pdfOut -join "`n")) { throw "scanned_image.pdf OCR failed" }
+            & "$stage\doctotext-enh.exe" --no-ocr (Join-Path (Get-Location) "tests_img\embedded_image.docx") | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "embedded_image.docx --no-ocr failed" }
+          } finally {
+            $env:PATH = $origPath
+          }
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: doctotext-enh-windows-x64
+          path: dist/doctotext-enh-windows-x64.zip
+
+  release-enh:
+    name: Publish doctotext-enh Release Assets
+    needs: [build-enh-linux-x86_64, build-enh-linux-arm64, build-enh-windows-x64]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
+          generate_release_notes: true

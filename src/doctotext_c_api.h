@@ -702,6 +702,13 @@ const char* DOCTOTEXT_CALL doctotext_detect_encoding(const char* buffer, size_t 
  */
 const char* DOCTOTEXT_CALL doctotext_detect_file_encoding(const char* file_name);
 
+/**
+ * @brief Sets an external unzip command template (used for ODF/OOXML archives instead of built-in unzip).
+ * %d is destination directory, %a is archive file path, %f is entry file name.
+ * @param command - command template string, or NULL/empty to use built-in decompression
+ */
+void DOCTOTEXT_CALL doctotext_set_unzip_command(const char* command);
+
 #ifdef __cplusplus
 }
 #endif

@@ -791,7 +791,8 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 		parser_type = PARSER_ODFXML;
 	else if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" ||
 	         ext == "bmp" || ext == "tiff" || ext == "tif" || ext == "jfif" ||
-	         ext == "pnm" || ext == "gif")
+	         ext == "pnm" || ext == "ppm" || ext == "pgm" || ext == "pbm" ||
+	         ext == "gif")
 		parser_type = PARSER_IMAGE;
 	else if (ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" ||
 	         ext == "7z" || ext == "rar" || ext == "bz2" || ext == "tbz2" ||
