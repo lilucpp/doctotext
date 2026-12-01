@@ -1,4 +1,4 @@
-# DocToText
+# DocToText-Enhanced (DocToText-enh)
 
 [English](README.md) | [简体中文](README_zh.md)
 
@@ -6,44 +6,42 @@
 [![Build and Release](https://github.com/lilucpp/doctotext/actions/workflows/build.yml/badge.svg)](https://github.com/lilucpp/doctotext/actions/workflows/build.yml)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](COPYING.GPL)
 
-DocToText is a compact, high-performance C/C++ library and command-line utility for extracting plain text, annotations, and metadata from diverse document formats—including Microsoft Office (DOC, DOCX, XLS, XLSX, PPT, PPTX), OpenDocument (ODT, ODS, ODP), PDF, RTF, HTML, iWork, source code, and images.
+DocToText-Enhanced (DocToText-enh) is an actively maintained evolution of SILVERCODERS DocToText. Written in pure C/C++ with no JVM or Python runtime dependency, it extracts plain text, annotations, and metadata from Microsoft Office (DOC, DOCX, XLS, XLSB, XLSX, PPT, PPTX), OpenDocument (ODT, ODS, ODP), PDF, RTF, HTML, EML, iWork, source code, and images.
+
+Compared with the original SILVERCODERS (0.2.x) and lithiumFlower releases, DocToText-enh adds PDF 2D reading-order and multi-column sorting, PDF attachments/annotations/forms extraction, callback-based OCR for embedded and scanned images (with dual-layer PDF deduplication), recursive embedded-document parsing with safety bounds, broader legacy Office and modern iWork (13/18+) support, public format-sniffing and encoding-detection C APIs, and a local comparison viewer against Apache Tika.
 
 ---
 
-## Architecture & Engineering Highlights
+## Architecture Highlights
 
-- **Decoupled Image Parsing via User-Implemented Callback (Inversion of Control)**  
-  DocToText does **not** bundle any built-in OCR or vision engine. Instead, it exposes an image parser callback (`doctotext_extractor_params_set_image_parser_callback()` in the C API / `PlainTextExtractor::setImageParserCallback()` in C++). When standalone images or embedded graphics (in Word, Excel, PowerPoint, ODF, or PDF) are encountered, DocToText dispatches the raw image byte buffer to your callback so you can implement image parsing/OCR yourself (e.g., Tesseract, ONNX Runtime, PaddleOCR, or vision APIs). The text returned by your callback is stitched back into the document stream in-place (including 2D geometric reading-order placement for PDF pages via CTM transformation matrices, pure scan fallback, and dual-layer searchable PDF deduplication).
-- **Unified Extraction Pipeline**  
-  Combines specialized native parsers for legacy OLE2 compound files (BIFF, WordDocument streams), OpenXML packaging, ODF XML trees, and PDF content streams with an encoding-agnostic text fallback layer that leverages `libcharsetdetect` for automatic character set detection (UTF-8, GBK / GB18030, UTF-16LE).
-- **C ABI First: Maximum Interoperability**  
-  The pure **C API** (`doctotext_c_api.h`) is the **primary recommended interface**. On Windows where shared libraries may be compiled via MinGW-w64 GCC, consuming C++ interfaces across different compilers (such as MSVC) frequently introduces runtime ABI and STL layout incompatibilities. The C API provides standard C linkage (`__cdecl`), ensuring seamless integration across MSVC, GCC, Clang, C#, Python, Go, and Rust.
-- **Relocatable, Zero-Configuration Deployment**  
-  Binaries and shared libraries are linked with `$ORIGIN` runpaths on Linux and standard adjacent DLL search order on Windows. Artifacts function out-of-the-box in containerized and bare-metal environments without root privileges or `LD_LIBRARY_PATH` configuration.
+- Decoupled Image & OCR Callback: DocToText does not bundle an OCR engine. It passes raw image bytes (from standalone images or embedded graphics) to your own callback (Tesseract, PaddleOCR, ONNX Runtime, or vision APIs) and stitches the returned text back in reading order, with dual-layer PDF deduplication and scan fallback.
+- Unified Native Extraction: Combines native parsers for legacy binary Office, OpenXML, ODF, PDF, and iWork with automatic encoding detection (UTF-8, GBK/GB18030, UTF-16LE) via libcharsetdetect.
+- C ABI First: The pure C interface (doctotext_c_api.h, __cdecl on Win32) is recommended over C++ across compiler boundaries (such as MinGW DLLs used from MSVC) and for FFI bindings in Python, Go, Rust, and C#.
+- Portable Packaging: On Linux, binaries and shared libraries use $ORIGIN runpaths to locate bundled libraries in the same directory; on Windows, DLLs load from the adjacent directory—no root installation or LD_LIBRARY_PATH required.
 
 ---
 
-## Why This Fork? (Comparison with Upstream)
+## Comparison with Upstream
 
-Originally developed by SILVERCODERS (2006–2013) and modernized by lithiumFlower (2020–2022), DocToText was a capable document converter. This maintained fork (**v5.1.6 by [lilucpp](https://github.com/lilucpp)**) elevates it into a modern, production-grade text extraction engine tailored for high-throughput data processing, RAG (Retrieval-Augmented Generation), and search indexing:
+Originally created by SILVERCODERS (2006–2013) and updated by lithiumFlower (2020–2022), this maintained branch (lilucpp) focuses on reliable document ingestion and text indexing:
 
-| Capability / Feature | Original (SILVERCODERS 0.2.x) | lithiumFlower Fork | **This Fork (lilucpp v5.1.6)** |
-| :--- | :---: | :---: | :---: |
-| **PDF In-Place Embedded Image Extraction** | ❌ Unsupported (`TODO: Do`) | ❌ Unsupported | **✅ Extracts & dispatches via callback (JPEG, Flate, PNG, BMP, JBIG2, CCITT G3/G4)** |
-| **PDF 2D Reading-Order & Multi-Column Layout** | ❌ None | ❌ None | **✅ CTM 2D geometric sorting, formula baseline clustering & column splitting** |
-| **PDF Embedded Files, Annotations & Forms** | ❌ None | ❌ None | **✅ Extracts `/EmbeddedFiles`, `/Annots`, Form XObjects & AcroForm/XFA** |
-| **Unified Embedded Document Extraction** | ⚠️ Basic DOC/XLS only | ⚠️ Basic DOC/XLS | **✅ Recursive DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/RTF/PDF (depth & zip-bomb guards)** |
-| **Office Edge Formats (Legacy/Modern)** | ❌ Partial | ❌ Partial | **✅ BIFF4/5, TXO, DOC `EQ`, SmartArt, ECMA-376 `_rels/.rels`, iWork 13/18 `.iwa`** |
-| **Dual-Layer (Searchable) PDF Deduplication** | ❌ None | ❌ None | **✅ Auto-detects & skips redundant background OCR** |
-| **Pure Scanned PDF Fallback** | ❌ Returns empty text | ❌ Returns empty text | **✅ Auto-dispatches all Image XObjects to user callback** |
-| **Encrypted File Handling & Status C API** | ⚠️ Generic failure | ⚠️ Generic failure | **✅ VelvetSweatshop OOXML + empty-password PDF decrypt + `DOCTOTEXT_STATUS_ENCRYPTED`** |
-| **Standalone Images Parsing** | ❌ Unsupported | ❌ Unsupported | **✅ Identifies PNG, JPG, WebP, BMP, TIFF, GIF & dispatches to user callback** |
-| **Binary Format Sniffing & Headless HTML** | ❌ Extension / `<html>` only | ❌ Extension biased | **✅ Deep sniffing (~1.2 µs), Archive types & anchored `<p>`/`<div>` HTML fragments** |
-| **Character Set Auto-Detection C API** | ❌ Internal only | ❌ Internal only | **✅ Public C API (`libcharsetdetect`)** |
-| **Cross-Compiler C ABI Stability** | ⚠️ STL / ABI breakage (MSVC) | ⚠️ Unstable FFI | **✅ Production-grade C ABI (`__cdecl`), self-contained shared lib** |
-| **Zero-Config Portable Deployment** | ❌ System install required | ❌ System paths | **✅ Relocatable (`$ORIGIN` & adjacent DLL search)** |
-| **Side-by-Side QA Preview & Tika Diff Workbench** | ❌ None | ❌ None | **✅ Zero-dependency web inspector (`examples/viewer`)** |
-| **Multi-Platform CI/CD Workflows** | ❌ None | ⚠️ Basic | **✅ Automated GitHub Actions build, test & release** |
+| Capability / Feature | Original (SILVERCODERS 0.2.x) | lithiumFlower Fork | This Branch (DocToText-enh) |
+| :--- | :---: | :---: | :--- |
+| PDF Embedded Image & Scan Callbacks | Unsupported | Unsupported | Extracts and dispatches via callback (JPEG, Flate, PNG, BMP, JBIG2, CCITT G3/G4) |
+| PDF 2D Reading Order & Multi-Column | None | None | Geometry-based reading order, formula baseline grouping, column splitting, footer dedup |
+| PDF Attachments, Annotations & Forms | None | None | Extracts PDF attachments, annotations, form objects, and text fields |
+| Recursive Embedded Documents | Basic DOC/XLS only | Basic DOC/XLS only | Recursive DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/RTF/PDF with depth and size bounds |
+| Legacy Office & Modern iWork | Partial | Partial | Legacy Excel, textboxes, Word equation fields, SmartArt, alternate rels, iWork 13/18+ |
+| Dual-Layer Searchable PDF Dedup | None | None | Automatically skips redundant OCR on background scan layers |
+| Pure Scanned PDF Fallback | Empty output | Empty output | Automatically dispatches page images to the user OCR callback |
+| Encrypted File Detection & Status | Generic failure | Generic failure | Decrypts default-key OOXML and empty-password PDFs; exposes encrypted status code |
+| Standalone Image Dispatch | Unsupported | Unsupported | Identifies PNG, JPG, WebP, BMP, TIFF, GIF and dispatches to user callback |
+| Magic-Byte Sniffing & HTML Fragments | Extension / full HTML only | Extension biased | Fast header sniffing, archive type identification, headless HTML fragments |
+| Charset Auto-Detection C API | Internal only | Internal only | Exported public C API via libcharsetdetect |
+| Cross-Compiler C ABI Stability | ABI issues across compilers | Unstable FFI | Pure C ABI (__cdecl) and self-contained shared library |
+| Portable Deployment | System install required | Manual paths | Self-contained directory layout |
+| Side-by-Side Comparison Viewer | None | None | Zero-dependency web viewer comparing output with Apache Tika |
+| Multi-Platform CI/CD | None | Basic | Automated GitHub Actions build, test, and release workflows |
 
 ---
 
@@ -53,61 +51,62 @@ Originally developed by SILVERCODERS (2006–2013) and modernized by lithiumFlow
 
 | Format Family | Extensions | Parser Engine | In-Place Embedded Images | Metadata & Notes |
 | :--- | :--- | :--- | :---: | :---: |
-| **Microsoft Office (Legacy)** | `doc`, `xls`, `xlsb`, `ppt` | Native OLE2 / BIFF | Yes | Yes |
-| **Office Open XML (OOXML)** | `docx`, `xlsx`, `pptx` | Native XML / Unzip | Yes | Yes |
-| **OpenDocument (ODF)** | `odt`, `ods`, `odp`, `odg`, `fodt`, `fods`, `fodp` | Native XML / ZIP / Flat | Yes | Yes |
-| **Apple iWork** | `pages`, `numbers`, `key` | Native XML & `.iwa` (Snappy/Protobuf) | - | Text only (09 & 13/18+) |
-| **Portable Document Format** | `pdf` (Typeset text & Scans) | Native PDFParser | Yes (2D In-Place & Scan Fallback) | Yes |
-| **Web & Rich Text** | `html`, `htm`, `rtf` | HTML / RTF Parser | Embedded RTF OLE | Headless HTML fragments, Hyperlinks |
-| **Email Message** | `eml` (RFC 822) | Mimetic MIME Parser | - | Headers & Parts |
+| Microsoft Office (Legacy) | doc, xls, xlsb, ppt | Native OLE2 / BIFF | Yes | Yes |
+| Office Open XML (OOXML) | docx, xlsx, pptx | Native XML / Unzip | Yes | Yes |
+| OpenDocument (ODF) | odt, ods, odp, odg, fodt, fods, fodp | Native XML / ZIP / Flat | Yes | Yes |
+| Apple iWork | pages, numbers, key | Native XML & .iwa (Snappy/Protobuf) | - | Text only (09 & 13/18+) |
+| Portable Document Format | pdf (Typeset text & Scans) | Native PDFParser | Yes (2D In-Place & Scan Fallback) | Yes |
+| Web & Rich Text | html, htm, rtf | HTML / RTF Parser | Embedded RTF OLE | Headless HTML fragments, Hyperlinks |
+| Email Message | eml (RFC 822) | Mimetic MIME Parser | - | Headers & Parts |
 
 ### Standalone Images (Callback-Based — User-Implemented Parsing)
 
 | Category | Supported Formats | Detection Method | Handling |
 | :--- | :--- | :--- | :--- |
-| **Raster Images** | `png`, `jpg`, `jpeg`, `webp`, `bmp`, `tiff`, `tif`, `jfif`, `gif`, `pnm` | Magic byte sniffing (`png`, `jpg`/`jfif`, `webp`, `bmp`, `tiff`, `gif`) & file extension (`pnm`) | Dispatched as raw bytes to user callback (`DOCTOTEXT_PARSER_IMAGE`) |
+| Raster Images | png, jpg, jpeg, webp, bmp, tiff, tif, jfif, gif, pnm | Magic byte sniffing (png, jpg/jfif, webp, bmp, tiff, gif) & file extension (pnm) | Dispatched as raw bytes to user callback (DOCTOTEXT_PARSER_IMAGE) |
 
-> **Important: How Image Parsing & Controls Work**
+> How Image Parsing & Controls Work
 >
-> `DocToText` does **not** include a built-in OCR or image recognition engine. Image handling, embedded files, and document images are controlled independently:
-> - **Standalone Image Files (`DOCTOTEXT_PARSER_IMAGE`)**: Register an image callback via `doctotext_extractor_params_set_image_parser_callback()` (C API) or `PlainTextExtractor::setImageParserCallback()` (C++ API) and **implement the image parsing/OCR logic yourself**. If no callback is registered, processing a standalone image returns an error (`DOCTOTEXT_STATUS_ERROR`).
-> - **Images Inside Documents (`parse_document_images`, default `false`/`0`)**: To also dispatch images embedded inside documents (DOC, DOCX, XLS, XLSX, PPT, PPTX, ODF, PDF, or nested objects) to your callback, explicitly enable `doctotext_extractor_params_set_parse_document_images(params, 1)` (C API), `setParseDocumentImages(true)` (C++ API), or `--parse-doc-images` (CLI).
-> - **Embedded Files/Objects (`parse_embedded_files`, default `true`/`1`)**: Controlled separately via `doctotext_extractor_params_set_parse_embedded_files()` / `setParseEmbeddedFiles()` / `--no-parse-embedded`.
+> DocToText does not include a built-in OCR or image recognition engine. Image handling, embedded files, and document images are controlled independently:
+> - Standalone Image Files (DOCTOTEXT_PARSER_IMAGE): Register an image callback via doctotext_extractor_params_set_image_parser_callback() (C API) or PlainTextExtractor::setImageParserCallback() (C++ API) and implement image parsing/OCR yourself. If no callback is registered, processing a standalone image returns an error (DOCTOTEXT_STATUS_ERROR).
+> - Images Inside Documents (parse_document_images, default false/0): To also dispatch images embedded inside documents (DOC, DOCX, XLS, XLSX, PPT, PPTX, ODF, PDF, or nested objects) to your callback, explicitly enable doctotext_extractor_params_set_parse_document_images(params, 1) (C API), setParseDocumentImages(true) (C++ API), or --parse-doc-images (CLI).
+> - Embedded Files/Objects (parse_embedded_files, default true/1): Controlled separately via doctotext_extractor_params_set_parse_embedded_files() / setParseEmbeddedFiles() / --no-parse-embedded.
 
-### Plain Text, Source Code & Data (Explicit `--txt` / `DOCTOTEXT_PARSER_TXT`)
+### Plain Text, Source Code & Data (Explicit --txt / DOCTOTEXT_PARSER_TXT)
 
 Provides automatic multi-encoding detection (UTF-8, GBK, GB18030, UTF-16LE):
-* **Stylesheets & Markup**: `css`, `xml`, `xsd`, `xsl`, `csv`
-* **Configuration**: `json`, `yaml`, `yml`, `toml`, `ini`, `conf`, `cfg`
-* **Code & Scripts**: `c`, `cpp`, `h`, `hpp`, `py`, `java`, `go`, `rs`, `js`, `ts`, `sh`, `bat`, `cmd`, `ps1`, `sql`, `php`, `rb`, `swift`, `kt`, `scala`, `lua`, `r`, `pl`, `asm`, `cmake`, `cs`, `d`, etc.
-* **Text & Documentation**: `txt`, `text`, `md`, `markdown`, `log`
+* Stylesheets & Markup: css, xml, xsd, xsl, csv
+* Configuration: json, yaml, yml, toml, ini, conf, cfg
+* Code & Scripts: c, cpp, h, hpp, py, java, go, rs, js, ts, sh, bat, cmd, ps1, sql, php, rb, swift, kt, scala, lua, r, pl, asm, cmake, cs, d, etc.
+* Text & Documentation: txt, text, md, markdown, log
 
 ### Archive Formats (Format Sniffing Only — Extraction Delegated to Upper Layer)
 
 | Category | Supported Extensions | Sniffing Method | Status |
 | :--- | :--- | :--- | :--- |
-| **Compressed Archives** | `zip`, `tar`, `gz`, `tgz`, `7z`, `rar`, `bz2`, `tbz2`, `xz`, `txz`, `z` | Binary magic bytes (PK, ustar, 1F8B, BZh, 7z, Rar!, XZ, etc.) | Format sniffing supported (`DOCTOTEXT_PARSER_ARCHIVE`); **recursive content extraction intentionally unsupported** |
+| Compressed Archives | zip, tar, gz, tgz, 7z, rar, bz2, tbz2, xz, txz, z | Binary magic bytes (PK, ustar, 1F8B, BZh, 7z, Rar!, XZ, etc.) | Format sniffing supported (DOCTOTEXT_PARSER_ARCHIVE); recursive content extraction intentionally unsupported |
 
-> **Architectural Rationale: Why `DocToText` Does Not Unpack Archives**
+> Architectural Rationale: Why DocToText Does Not Unpack Archives
 >
-> `DocToText` intentionally scopes itself to **single-document & standalone-image extraction** rather than bundling archive traversal (`libarchive`/`7z`/`unrar`):
-> 1. **Fault & Crash Isolation**: Malformed containers, corrupted compression streams, or Zip Bombs can trigger OOM or native crashes; keeping extraction outside `DocToText` prevents container-level bugs from crashing single-document parsers or the host application.
-> 2. **Per-Item Timeout & Memory Governance**: A single archive may wrap thousands of mixed files (plain text alongside heavy scanned PDFs) whose traversal time cannot share a flat single-document timeout.
-> 3. **Recommended Upper-Layer Pattern (Reference: SoEasy Architecture)**:
->    - **Dedicated Unpacker Process (`libarchive`)**: Recursively streams nested containers (`.zip`/`.7z`/`.tar`/`.rar`/`.gz`/`.bz2`/`.xz`/`.lzma`) purely in memory without writing temp files, skips disabled extensions before decompression, and enforces heartbeat/backpressure control.
->    - **Isolated Parser Worker Pool (`DocToText` Buffer C API)**: Dispatches each extracted leaf byte buffer via `doctotext_process_file_from_buffer_ex()` (with optional `doctotext_extractor_params_set_image_parser_callback()` OCR) into isolated parser workers. A crash or timeout on leaf `#N` only recycles that worker while the Unpacker continues streaming `#N+1..end`.
+> DocToText intentionally scopes itself to single-document and standalone-image extraction rather than bundling archive traversal (libarchive / 7z / unrar):
+> 1. Fault & Crash Isolation: Malformed containers, corrupted compression streams, or zip bombs can trigger OOM or native crashes; keeping extraction outside DocToText prevents container-level bugs from crashing single-document parsers or the host application.
+> 2. Per-Item Timeout & Memory Governance: A single archive may wrap thousands of mixed files (plain text alongside heavy scanned PDFs) whose traversal time cannot share a flat single-document timeout.
+> 3. Recommended Upper-Layer Pattern:
+>    - Dedicated Unpacker Process (libarchive): Recursively streams nested containers (.zip/.7z/.tar/.rar/.gz/.bz2/.xz/.lzma) purely in memory without writing temp files, skips disabled extensions before decompression, and enforces heartbeat/backpressure control.
+>    - Isolated Parser Worker Pool (DocToText Buffer C API): Dispatches each extracted file buffer via doctotext_process_file_from_buffer_ex() (with optional doctotext_extractor_params_set_image_parser_callback() OCR) into isolated parser workers. A crash or timeout on one entry only recycles that worker while the unpacker continues streaming the rest.
 
 ---
 
 ## API Usage & Code Samples
 
-> **Recommendation**: Use the **C API** (`doctotext_c_api.h`) for production systems and cross-compiler environments (e.g., MinGW-built DLL called from MSVC applications).
+> Recommendation: Use the C API (doctotext_c_api.h) for production systems and cross-compiler environments (e.g., MinGW-built DLL called from MSVC applications).
+> Build & Run C examples (from repo root): gcc example.c -I./build -L./build -ldoctotext -Wl,-rpath,./build -o example && ./example
 
 ### 1. Basic File Extraction (C API - Recommended)
 
 ```c
 #include <stdio.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 int main()
 {
@@ -139,7 +138,7 @@ int main()
 ```c
 #include <stdio.h>
 #include <stdlib.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 void extract_from_memory(const char* buffer, size_t size)
 {
@@ -158,12 +157,12 @@ void extract_from_memory(const char* buffer, size_t size)
 
 ### 3. User-Implemented Image Parser Callback (C API)
 
-Register a callback with `doctotext_extractor_params_set_image_parser_callback()` (or `PlainTextExtractor::setImageParserCallback()` in C++) to decode/OCR image bytes yourself. Standalone image files use the callback automatically once set; for images inside documents (PDF/DOCX/PPTX/XLSX/ODF), also enable `doctotext_extractor_params_set_parse_document_images(params, 1)` (disabled by default). DocToText copies the returned `const char*` immediately after the callback returns (so a `thread_local` or caller-managed buffer is safe across multithreaded calls):
+Register a callback with doctotext_extractor_params_set_image_parser_callback() (or PlainTextExtractor::setImageParserCallback() in C++) to decode/OCR image bytes yourself. Standalone image files use the callback automatically once set; for images inside documents (PDF/DOCX/PPTX/XLSX/ODF), also enable doctotext_extractor_params_set_parse_document_images(params, 1) (disabled by default). DocToText copies the returned const char* immediately after the callback returns (so a thread_local or caller-managed buffer is safe across multithreaded calls):
 
 ```c
 #include <stdio.h>
 #include <string.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 // Invoked for standalone images or (when parse_document_images is enabled) graphics in PDF/DOCX/PPTX/XLSX/ODF.
 // Implement your own image parsing / OCR logic here and return UTF-8 text (or "" / NULL).
@@ -194,7 +193,7 @@ int main()
 
 ```c
 #include <stdio.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 int main()
 {
@@ -217,7 +216,7 @@ int main()
 ```c
 #include <stdio.h>
 #include <string.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 int main()
 {
@@ -244,9 +243,11 @@ int main()
 ### 6. C++ API (Alternative)
 
 ```cpp
+// On x86_64 Linux, libdoctotext.so is built with -D_GLIBCXX_USE_CXX11_ABI=0:
+// g++ -D_GLIBCXX_USE_CXX11_ABI=0 example.cpp -I./build -L./build -ldoctotext -Wl,-rpath,./build -o example && ./example
 #include <iostream>
 #include <string>
-#include <doctotext/plain_text_extractor.h>
+#include "plain_text_extractor.h"
 
 int main()
 {
@@ -260,9 +261,9 @@ int main()
 }
 ```
 
-### 7. Python Integration for RAG / LLM Pipelines (via `ctypes`)
+### 7. Python Integration for RAG / LLM Pipelines (via ctypes)
 
-DocToText can be called directly from Python using the standard library `ctypes` module with **zero third-party dependencies** and native C++ speed (10–50x faster than pure-Python parsers like `pypdf` or `python-docx`):
+DocToText can be called directly from Python using the standard library ctypes module with zero third-party dependencies and native C++ speed:
 
 ```python
 import ctypes
@@ -297,7 +298,7 @@ print(text)
 
 ```c
 #include <stdio.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 void parse_with_status(const char* path)
 {
@@ -321,19 +322,19 @@ void parse_with_status(const char* path)
 
 ```bash
 # Extract text to standard output
-./doctotext sample.docx
+./build/doctotext sample.docx
 
 # Normalize excess PDF / layout whitespace
-./doctotext --compact-whitespace paper.pdf
+./build/doctotext --compact-whitespace paper.pdf
 
 # Parse code, CSS, or plain text with automatic encoding detection
-./doctotext --txt app.css
+./build/doctotext --txt app.css
 
 # Extract document metadata
-./doctotext --meta paper.pdf
+./build/doctotext --meta paper.pdf
 
 # Unix stream processing pipeline
-./doctotext report.doc | grep -i "confidential" | head -n 10
+./build/doctotext report.doc | grep -i "confidential" | head -n 10
 ```
 
 ---
@@ -356,7 +357,7 @@ Build:
 ```bash
 make -j$(nproc)
 ```
-Outputs (`doctotext`, `libdoctotext.so`, headers) are placed in `build/`.
+Outputs (doctotext, libdoctotext.so, headers) are placed in build/.
 
 ### Windows (MSYS2 + MinGW-w64)
 
@@ -382,33 +383,33 @@ make -j$(sysctl -n hw.ncpu)
 
 ## Verification & Testing
 
-- **Regression Unit Tests**:
+- Regression Unit Tests:
   ```bash
   make test
   ```
   Executes regression suites across binary OLE, OOXML, ODF, and multi-encoding plain text files.
 
-- **OCR & Image Extraction Tests**:
+- OCR & Image Extraction Tests:
   ```bash
   make test_img
   # Or test a single document directly:
   LD_LIBRARY_PATH=./build ./tests/test_img_runner tests_img/embedded_image2.pdf
   ```
-  Parses documents with embedded images, standalone picture files (PNG, JPEG, WebP, BMP, TIFF, GIF), and scanned PDFs under `tests_img/`, printing in-place OCR extraction results.
+  Parses documents with embedded images, standalone picture files (PNG, JPEG, WebP, BMP, TIFF, GIF), and scanned PDFs under tests_img/, printing in-place OCR extraction results.
 
-- **Side-by-Side Document Inspector (`examples/viewer`)**:
+- Side-by-Side Document Inspector (examples/viewer):
   ```bash
   ./examples/run_viewer.sh
   # Optional: ./examples/run_viewer.sh --port 9000 --dir ./tests --tika-jar /path/to/tika-app.jar
   ```
-  Launches a zero-dependency web workbench with left-pane source preview (PDF plugin / `pdftoppm` page raster / LibreOffice Office-to-PDF) and right-pane DocToText / PP-OCRv6 / Apache Tika comparison. See [examples/README.md](examples/README.md) for deployment dependencies.
+  Launches a zero-dependency web workbench with left-pane source preview (PDF plugin / pdftoppm page raster / LibreOffice Office-to-PDF) and right-pane DocToText / PP-OCRv6 / Apache Tika comparison. See [examples/README.md](examples/README.md) for deployment dependencies.
 
 ---
 
 ## License & Credits
 
-- Originally developed by **[SILVERCODERS](http://silvercoders.com/)** (2006–2013).
-- Modernized and maintained by **lithiumFlower** (2020–2022).
-- Enhanced and maintained by **[lilucpp](https://github.com/lilucpp)** (2025–present).
+- Originally developed by [SILVERCODERS](http://silvercoders.com/) (2006–2013).
+- Modernized and maintained by lithiumFlower (2020–2022).
+- Enhanced and maintained by [lilucpp](https://github.com/lilucpp) (2025–present).
 
-Licensed under the **GNU General Public License version 2 (GPL-2.0)**. See [COPYING.GPL](COPYING.GPL).
+Licensed under the GNU General Public License version 2 (GPL-2.0). See [COPYING.GPL](COPYING.GPL).

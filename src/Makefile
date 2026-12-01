@@ -80,7 +80,8 @@ else
                    -L../3rdparty/wv2/lib -lwv2 \
                    -L../3rdparty/htmlcxx/lib -lhtmlcxx \
                    -L../3rdparty/libcharsetdetect/lib -lcharsetdetect \
-                   -L../3rdparty/libxml2/usr/lib/x86_64-linux-gnu -L../3rdparty/libxml2/usr/lib $(XML2_LIBS) -lz
+                   -L../3rdparty/libxml2/usr/lib/x86_64-linux-gnu -L../3rdparty/libxml2/usr/lib $(XML2_LIBS) -lz \
+                   -Wl,-rpath,'$$ORIGIN' -Wl,-rpath,'$$ORIGIN/lib' -Wl,-rpath,'$$ORIGIN/../lib'
         ifeq ($(ARCH),x86-linux)
             CXXFLAGS += -m32
             LDFLAGS += -m32

@@ -1,4 +1,4 @@
-# DocToText
+# DocToText-enh（DocToText 增强版）
 
 [English](README.md) | [简体中文](README_zh.md)
 
@@ -6,44 +6,42 @@
 [![Build and Release](https://github.com/lilucpp/doctotext/actions/workflows/build.yml/badge.svg)](https://github.com/lilucpp/doctotext/actions/workflows/build.yml)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](COPYING.GPL)
 
-DocToText 是一个轻量、高性能的 C/C++ 文档正文、元数据及批注文本提取库与命令行工具，支持 Microsoft Office（DOC, DOCX, XLS, XLSX, PPT, PPTX）、OpenDocument（ODT, ODS, ODP）、PDF、RTF、HTML、iWork、图像以及多种编程源码等格式。
+DocToText-Enhanced（简称 DocToText-enh / DocToText 增强版）是基于 SILVERCODERS DocToText 的持续维护与增强版本。纯 C/C++ 实现，不依赖 JVM 或 Python 运行时，支持从 DOC/DOCX/XLS/XLSB/XLSX/PPT/PPTX、PDF、ODF、iWork、RTF/HTML/EML、常见图片及多编码文本中提取正文、批注与元数据。
+
+相比原版（SILVERCODERS 0.2.x / lithiumFlower）的主要增强：改进 PDF 多栏阅读顺序与公式排版，支持提取 PDF 内嵌附件、批注和表单；新增文档内嵌图片与纯扫描 PDF 的 OCR 回调接口，并自动跳过双层 PDF 背景底图；支持 Office、PDF 等文档的多层递归嵌套解析与安全限制；补全老版 Office、流程图图形文本、新版苹果 iWork（13/18+）及部分加密文档的解析支持；提供文件格式嗅探与字符编码识别 C 接口，并配套本地文档对比预览工作台。
 
 ---
 
-## 架构与核心工程设计
+## 架构与核心设计
 
-- **基于自定义回调的解耦图片解析机制（Inversion-of-Control）**  
-  DocToText **不内置**任何 OCR 或视觉识别引擎，而是通过图片解析回调接口（C API：`doctotext_extractor_params_set_image_parser_callback()`；C++ API：`PlainTextExtractor::setImageParserCallback()`）由调用方**自行实现图片解析逻辑**。在解析独立图片或文档（Word, Excel, PowerPoint, ODF 以及 PDF）中的内嵌图片时，DocToText 将原始图片二进制缓冲流直接透传给宿主程序注册的回调函数（可自行接入 Tesseract、ONNX Runtime、PaddleOCR 或云端视觉模型），并将回调返回的文本就地（In-Place）精确缝合回文档正文字符流中。针对 PDF 支持基于 CTM 变换矩阵的空间几何阅读顺序注入、纯扫描件兜底派发与双层可搜索 PDF 去重。
-- **统一多源解析管道**  
-  融合了面向经典二进制 OLE2 复合文档（BIFF 流、WordDocument 流）、OpenXML 打包容器、ODF 树形结构与 PDF 页面排版的原生解析引擎，并配备基于 `libcharsetdetect` 的字符集自适应文本降级层，支持自动识别并转换多编码文本（UTF-8, GBK / GB18030, UTF-16LE）。
-- **C 接口优先：兼顾极致跨平台 ABI 稳定性**  
-  原生纯 **C 接口**（`doctotext_c_api.h`）为**首选推荐接口**。特别是在 Windows 平台，当核心库由 MinGW-w64 GCC 编译为动态链接库（DLL）时，若在 MSVC 等不同编译器环境中直接调用 C++ 接口，易因标准库 STL 内存布局、函数符号粉碎（Name Mangling）及异常运行时差异引发崩溃。C 接口提供纯正标准 C 链接（`__cdecl`），可被 MSVC、GCC、Clang、C#、Python、Go、Rust 等无缝可靠调用。
-- **零配置便携式分发部署**  
-  Linux 下二进制与共享库默认配置 `$ORIGIN` 运行时路径，Windows 下按同级目录规则优先解析依赖 DLL。编译产物在容器或物理机上解压即用，无需 root 权限或额外配置 `LD_LIBRARY_PATH`。
+- 解耦的图片识别回调：库本身不内置任何 OCR 模型，而是通过图片解析回调将独立图片或文档内嵌图片的原始字节透传给调用方（可对接 PaddleOCR、ONNX Runtime、Tesseract 或视觉模型），识别结果按原位拼回正文；针对 PDF 支持双层文字去重与扫描件兜底。
+- 统一多格式解析管道：整合老版二进制 Office、OpenXML、ODF、PDF、iWork 等原生解析器，并结合字符编码自动探测层，统一输出 UTF-8 文本与元数据（支持 UTF-8、GBK/GB18030、UTF-16LE 等）。
+- C 接口优先：推荐使用 doctotext_c_api.h 提供的标准 C 接口（Windows 32 位为 __cdecl），规避不同编译器之间的 C++ ABI 与标准库布局差异，便于 MSVC、Python、Go、Rust、C# 等直接调用。
+- 便携式目录分发：Linux 下可执行文件与共享库已配置 $ORIGIN 运行路径，直接按同级目录加载依赖库；Windows 按同级目录加载 DLL，无需 root 安装或配置 LD_LIBRARY_PATH。
 
 ---
 
-## 为什么选择本分支？（与上游版本对比）
+## 与上游版本对比
 
-DocToText 最初由 SILVERCODERS 开源 (2006–2013)，后续由 lithiumFlower 进行了基础现代化 (2020–2022)。本分支（**v5.1.6 由 [lilucpp](https://github.com/lilucpp) 持续维护**）将其全面升级为面向大模型 RAG 知识库检索、超大规模语料清洗与生产级文档搜索的现代高性能抽取引擎：
+DocToText 最初由 SILVERCODERS 开源（2006–2013），后由 lithiumFlower 进行了基础现代化（2020–2022）。本分支（lilucpp 维护）面向检索增强（RAG）、语料清洗与文档索引场景做了如下增强：
 
-| 功能特性 / 演进指标 | 原版 (SILVERCODERS 0.2.x) | lithiumFlower 分支 | **本项目 (lilucpp v5.1.6)** |
-| :--- | :---: | :---: | :---: |
-| **PDF 内嵌图片与扫描件回调** | ❌ 不支持 (`TODO: Do`) | ❌ 不支持 | **✅ 完整提取并派发至图片回调（JPEG / Flate / PNG / BMP / JBIG2 / CCITT G3/G4）** |
-| **PDF 排版阅读顺序与多栏/公式处理** | ❌ 无 | ❌ 无 | **✅ CTM 2D 几何排序、公式基线聚类、双栏/多栏分栏与页脚去重** |
-| **PDF 嵌入附件、批注与表单** | ❌ 无 | ❌ 无 | **✅ 支持 `/EmbeddedFiles`、`/Annots`、Form XObject 及 AcroForm/XFA** |
-| **跨格式统一递归嵌入提取** | ⚠️ 仅基础 DOC/XLS | ⚠️ 仅基础 DOC/XLS | **✅ 递归解析 DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/RTF/PDF 内嵌对象（含深度与炸弹防护）** |
-| **Office 与 iWork 深度格式支持** | ❌ 部分支持 | ❌ 部分支持 | **✅ BIFF4/5、TXO、DOC `EQ`、SmartArt、ECMA-376 `_rels/.rels`、iWork 13/18 `.iwa`** |
-| **双层（可搜索）PDF 智能去重** | ❌ 无 | ❌ 无 | **✅ 自动检测底图并跳过冗余 OCR** |
-| **纯扫描 PDF 兜底识别** | ❌ 返回空白 | ❌ 返回空白 | **✅ 自动扫描并将所有 Image XObject 派发给用户回调** |
-| **加密文档探测与 C API 状态码** | ⚠️ 仅报错 | ⚠️ 仅报错 | **✅ VelvetSweatshop OOXML + 空密码 PDF 自动解密 + `DOCTOTEXT_STATUS_ENCRYPTED`** |
-| **独立图片格式解析** | ❌ 不支持 | ❌ 不支持 | **✅ 支持识别 PNG / JPG / WebP / BMP / TIFF / GIF 并透传至自定义图片回调（需自行实现解析）** |
-| **文件深度嗅探与裸 HTML 片段** | ❌ 仅后缀 / `<html>` | ❌ 扩展名偏好 | **✅ 纳秒级魔数嗅探、压缩包嗅探及首部锚定 `<p>`/`<div>` 裸 HTML 片段识别** |
-| **字符编码智能探测 C API** | ❌ 仅内部调用 | ❌ 仅内部调用 | **✅ 导出公测 C API (`libcharsetdetect`)** |
-| **跨编译器 C ABI 稳定性 (MSVC/GCC)** | ⚠️ 易 ABI 崩溃 | ⚠️ C++ 符号粉碎 | **✅ 纯 C ABI 首选 (`__cdecl`)，自包含动态库零冲突** |
-| **绿色便携化部署 ($ORIGIN)** | ❌ 需系统级安装 | ❌ 需配置环境 | **✅ 绿色便携，同级/内嵌依赖开箱即用** |
-| **左右分栏对比预览工作台** | ❌ 无 | ❌ 无 | **✅ 内置零依赖 Web 对比工具 (`examples/viewer`)，支持 Tika Diff** |
-| **CI/CD 自动化多平台构建** | ❌ 无 | ⚠️ 基础构建 | **✅ GitHub Actions 跨平台矩阵测试与发版** |
+| 功能特性 | 原版 (SILVERCODERS 0.2.x) | lithiumFlower 分支 | 本项目 (DocToText-enh) |
+| :--- | :---: | :---: | :--- |
+| PDF 内嵌图片与扫描件回调 | 不支持 | 不支持 | 支持提取并派发至回调（JPEG、Flate、PNG、BMP、JBIG2、CCITT G3/G4） |
+| PDF 阅读顺序与多栏/公式排版 | 无 | 无 | 支持基于变换矩阵的 2D 排序、公式基线聚类、多栏切分与页脚去重 |
+| PDF 附件、批注与表单 | 无 | 无 | 支持提取 PDF 内嵌附件、批注、表单对象与文本内容 |
+| 跨格式递归内嵌对象提取 | 仅基础 DOC/XLS | 仅基础 DOC/XLS | 支持 DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/RTF/PDF 递归解析（含深度与防膨胀限制） |
+| 老版 Office 与新版 iWork 支持 | 部分支持 | 部分支持 | 补全老版 Excel、文本框、Word 公式域、SmartArt 及新版 iWork（13/18+） |
+| 双层可搜索 PDF 去重 | 无 | 无 | 支持自动识别已有文字层的背景底图并跳过重复 OCR |
+| 纯扫描 PDF 兜底识别 | 返回空白 | 返回空白 | 自动扫描页面图像并派发至用户回调 |
+| 加密文档检测与状态码 | 仅报错 | 仅报错 | 支持默认密钥 Office 与空密码 PDF 自动解密，并返回明确加密状态码 |
+| 独立图片格式识别 | 不支持 | 不支持 | 支持识别 PNG、JPG、WebP、BMP、TIFF、GIF 并交由用户回调解析 |
+| 文件格式探测与 HTML 片段 | 仅后缀或完整网页 | 偏好后缀判断 | 支持文件头特征快速识别、压缩包类型识别及无头 HTML 片段解析 |
+| 字符编码探测 C 接口 | 仅内部使用 | 仅内部使用 | 对外导出字符编码探测 C 接口 |
+| 跨编译器 C ABI 稳定性 | 易出现 ABI 兼容问题 | 仅基础封装 | 提供稳定的纯 C 接口与独立动态库 |
+| 便携式打包部署 | 需安装到系统目录 | 需配置环境路径 | 同级目录解压即可使用 |
+| 文档对比预览工作台 | 无 | 无 | 内置零依赖 Web 对比页面，支持并排对比 Apache Tika 输出 |
+| 多平台自动化构建 | 无 | 基础构建 | 提供 GitHub Actions 多平台自动编译、测试与发版 |
 
 ---
 
@@ -53,61 +51,62 @@ DocToText 最初由 SILVERCODERS 开源 (2006–2013)，后续由 lithiumFlower 
 
 | 格式家族 | 文件扩展名 | 底层解析引擎 | 内嵌图片就地抽取 | 批注与元数据 |
 | :--- | :--- | :--- | :---: | :---: |
-| **Microsoft Office 经典二进制** | `doc`, `xls`, `xlsb`, `ppt` | 原生 OLE2 / BIFF | 支持 | 支持 |
-| **Office Open XML (OOXML)** | `docx`, `xlsx`, `pptx` | 原生 XML / Unzip | 支持 | 支持 |
-| **OpenDocument (ODF)** | `odt`, `ods`, `odp`, `odg`, `fodt`, `fods`, `fodp` | 原生 XML / ZIP / Flat | 支持 | 支持 |
-| **Apple iWork** | `pages`, `numbers`, `key` | 原生 XML 与 `.iwa` (Snappy/Protobuf) | - | 仅文本（支持 09 与 13/18+） |
-| **便携式文档格式 (PDF)** | `pdf` (排版文字与扫描件) | 原生 PDFParser | 支持（几何原位注入与扫描兜底） | 支持 |
-| **网页与富文本** | `html`, `htm`, `rtf` | HTML / RTF Parser | 支持内嵌 RTF OLE | 支持裸 HTML 片段与超链接 |
-| **电子邮件格式 (Email)** | `eml` (RFC 822) | Mimetic MIME Parser | - | 邮件头与附件 |
+| Microsoft Office 经典二进制 | doc, xls, xlsb, ppt | 原生 OLE2 / BIFF | 支持 | 支持 |
+| Office Open XML (OOXML) | docx, xlsx, pptx | 原生 XML / Unzip | 支持 | 支持 |
+| OpenDocument (ODF) | odt, ods, odp, odg, fodt, fods, fodp | 原生 XML / ZIP / Flat | 支持 | 支持 |
+| Apple iWork | pages, numbers, key | 原生 XML 与 .iwa (Snappy/Protobuf) | - | 仅文本（支持 09 与 13/18+） |
+| 便携式文档格式 (PDF) | pdf (排版文字与扫描件) | 原生 PDFParser | 支持（几何原位注入与扫描兜底） | 支持 |
+| 网页与富文本 | html, htm, rtf | HTML / RTF Parser | 支持内嵌 RTF OLE | 支持裸 HTML 片段与超链接 |
+| 电子邮件格式 (Email) | eml (RFC 822) | Mimetic MIME Parser | - | 邮件头与附件 |
 
 ### 独立图像格式（支持设置图片解析回调，由调用方自行实现解析）
 
 | 类别 | 支持格式 | 识别机制 | 处理方式 |
 | :--- | :--- | :--- | :--- |
-| **光栅图像** | `png`, `jpg`, `jpeg`, `webp`, `bmp`, `tiff`, `tif`, `jfif`, `gif`, `pnm` | 文件头魔数嗅探（`png`/`jpg`/`jfif`/`webp`/`bmp`/`tiff`/`gif`）与扩展名识别（`pnm`） | 识别为 `DOCTOTEXT_PARSER_IMAGE` 并将原始字节流透传给用户回调 |
+| 光栅图像 | png, jpg, jpeg, webp, bmp, tiff, tif, jfif, gif, pnm | 文件头魔数嗅探（png/jpg/jfif/webp/bmp/tiff/gif）与扩展名识别（pnm） | 识别为 DOCTOTEXT_PARSER_IMAGE 并将原始字节流透传给用户回调 |
 
-> **说明：图片解析与开关控制如何工作？**
+> 说明：图片解析与开关控制如何工作？
 >
-> `DocToText` **不内置** OCR 或图像识别能力；独立图片、文档内图片与嵌入文件三者互相独立控制：
-> - **独立图片文件（`DOCTOTEXT_PARSER_IMAGE`）**：只需通过 `doctotext_extractor_params_set_image_parser_callback()`（C 接口）或 `PlainTextExtractor::setImageParserCallback()`（C++ 接口）设置图片回调并**自行实现图片解析/OCR 逻辑**即可；未设置回调时返回错误（`DOCTOTEXT_STATUS_ERROR`）。
-> - **文档内图片（`parse_document_images`，默认 `false`/`0`）**：解析 DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/PDF（含嵌套对象）时，如需把文档里的插图/扫描页也送入回调，需显式开启 `doctotext_extractor_params_set_parse_document_images(params, 1)`（C 接口）、`setParseDocumentImages(true)`（C++ 接口）或 `--parse-doc-images`（CLI）。
-> - **嵌入文件/对象（`parse_embedded_files`，默认 `true`/`1`）**：通过 `doctotext_extractor_params_set_parse_embedded_files()` / `setParseEmbeddedFiles()` / `--no-parse-embedded` 单独控制。
+> DocToText 不内置 OCR 或图像识别能力；独立图片、文档内图片与嵌入文件三者互相独立控制：
+> - 独立图片文件（DOCTOTEXT_PARSER_IMAGE）：只需通过 doctotext_extractor_params_set_image_parser_callback()（C 接口）或 PlainTextExtractor::setImageParserCallback()（C++ 接口）设置图片回调并自行实现图片解析/OCR 逻辑即可；未设置回调时返回错误（DOCTOTEXT_STATUS_ERROR）。
+> - 文档内图片（parse_document_images，默认 false/0）：解析 DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/PDF（含嵌套对象）时，如需把文档里的插图/扫描页也送入回调，需显式开启 doctotext_extractor_params_set_parse_document_images(params, 1)（C 接口）、setParseDocumentImages(true)（C++ 接口）或 --parse-doc-images（CLI）。
+> - 嵌入文件/对象（parse_embedded_files，默认 true/1）：通过 doctotext_extractor_params_set_parse_embedded_files() / setParseEmbeddedFiles() / --no-parse-embedded 单独控制。
 
-### 纯文本、编程源码与数据（显式 `--txt` / `DOCTOTEXT_PARSER_TXT`）
+### 纯文本、编程源码与数据（显式 --txt / DOCTOTEXT_PARSER_TXT）
 
 支持编码自适应探测（UTF-8, GBK, GB18030, UTF-16LE）：
-* **样式表与标记语言**：`css`, `xml`, `xsd`, `xsl`, `csv`
-* **配置文件**：`json`, `yaml`, `yml`, `toml`, `ini`, `conf`, `cfg`
-* **编程语言与运维脚本**：`c`, `cpp`, `h`, `hpp`, `py`, `java`, `go`, `rs`, `js`, `ts`, `sh`, `bat`, `cmd`, `ps1`, `sql`, `php`, `rb`, `swift`, `kt`, `scala`, `lua`, `r`, `pl`, `asm`, `cmake`, `cs`, `d` 等
-* **文档与日志**：`txt`, `text`, `md`, `markdown`, `log`
+* 样式表与标记语言：css, xml, xsd, xsl, csv
+* 配置文件：json, yaml, yml, toml, ini, conf, cfg
+* 编程语言与运维脚本：c, cpp, h, hpp, py, java, go, rs, js, ts, sh, bat, cmd, ps1, sql, php, rb, swift, kt, scala, lua, r, pl, asm, cmake, cs, d 等
+* 文档与日志：txt, text, md, markdown, log
 
 ### 压缩与归档文件格式（仅支持类型嗅探，正文解压由上层框架负责）
 
 | 类别 | 支持扩展名 | 识别机制 | 支持状态 |
 | :--- | :--- | :--- | :--- |
-| **压缩与打包格式** | `zip`, `tar`, `gz`, `tgz`, `7z`, `rar`, `bz2`, `tbz2`, `xz`, `txz`, `z` | 头部魔数短路匹配（PK, ustar, 1F8B, BZh, 7z, Rar!, XZ 等） | 已支持类型识别 (`DOCTOTEXT_PARSER_ARCHIVE`)；**刻意不支持内部解压与正文递归提取** |
+| 压缩与打包格式 | zip, tar, gz, tgz, 7z, rar, bz2, tbz2, xz, txz, z | 文件头特征快速匹配（PK, ustar, 1F8B, BZh, 7z, Rar!, XZ 等） | 已支持类型识别 (DOCTOTEXT_PARSER_ARCHIVE)；刻意不支持内部解压与正文递归提取 |
 
-> **架构设计说明：为何 `DocToText` 不处理压缩包解压？**
+> 架构设计说明：为何 DocToText 不处理压缩包解压？
 >
-> `DocToText` 刻意保持**纯正单文档与独立图像抽取库**的轻量定位，不内置多格式归档递归解压（也不耦合 `libarchive` / `unrar` / `7z` 等解压库）：
-> 1. **崩溃与内存防爆隔离**：畸形压缩流、深层嵌套包或 Zip Bomb 极易触发 OOM 或底层崩溃；若混在单文档解析库中执行递归解压，单个坏包会直接连累宿主进程与解析链路。
-> 2. **超时与并发调度粒度不匹配**：单个大归档可能包含上千份轻文档与重扫描 PDF，无法与单文件共用固定超时预算（如 60s 熔断），必须在容器级按流式心跳与背压独立调度。
-> 3. **推荐上层解析架构示例（参考 SoEasy 实践）**：
->    - **独立 Unpacker 沙箱进程（基于 `libarchive`）**：专门负责多格式/多层嵌套归档纯内存流式解包（不落盘临时文件），解码前先按白名单过滤未启用后缀，通过流式回调背压向上游输出叶子字节流并维持心跳保活。
->    - **独立 Parser Worker 进程池（调用 `DocToText` 内存 C API）**：上层编排器将收到的叶子内存块通过 `doctotext_process_file_from_buffer_ex()`（配合 `doctotext_extractor_params_set_image_parser_callback()` 图片 OCR 回调）派发给解析池。任意叶子条目崩溃或超时仅隔离重启单个 Parser 进程，同归档后续条目继续不受影响完成解析。
+> DocToText 刻意保持纯正单文档与独立图像抽取库的轻量定位，不内置多格式归档递归解压（也不耦合 libarchive / unrar / 7z 等解压库）：
+> 1. 崩溃与内存防爆隔离：畸形压缩流、深层嵌套包或压缩炸弹极易触发 OOM 或底层崩溃；若混在单文档解析库中执行递归解压，单个坏包会直接连累宿主进程与解析链路。
+> 2. 超时与并发调度粒度不匹配：单个大归档可能包含上千份轻文档与重扫描 PDF，无法与单文件共用固定超时预算（如 60s 熔断），必须在容器级按流式进度与背压独立调度。
+> 3. 推荐的上层解析架构：
+>    - 独立解包进程（基于 libarchive）：专门负责多格式、多层嵌套压缩包的内存流式解包（不落盘临时文件），解码前先按白名单过滤不需要的后缀，流式向下游输出单个子文件字节流。
+>    - 独立解析进程池（调用 DocToText 内存 C API）：上层调度器将收到的子文件内存块通过 doctotext_process_file_from_buffer_ex()（配合 doctotext_extractor_params_set_image_parser_callback() 图片 OCR 回调）派发给解析池。任意单个文件崩溃或超时仅隔离重启该解析进程，同压缩包内的后续文件继续正常解析。
 
 ---
 
 ## 接口使用指南与代码示例
 
-> **开发建议**：在跨编译器（尤其是 Windows 下 MinGW 编译的库在 MSVC 中使用）、跨语言调用及生产级封装时，**优先推荐使用 C 接口**（`doctotext_c_api.h`）。
+> 开发建议：在跨编译器（尤其是 Windows 下 MinGW 编译的库在 MSVC 中使用）、跨语言调用及生产级封装时，优先推荐使用 C 接口（doctotext_c_api.h）。
+> C 示例编译与运行（在仓库根目录）：gcc example.c -I./build -L./build -ldoctotext -Wl,-rpath,./build -o example && ./example
 
 ### 1. 基础文件正文提取（C 接口 - 推荐）
 
 ```c
 #include <stdio.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 int main()
 {
@@ -139,7 +138,7 @@ int main()
 ```c
 #include <stdio.h>
 #include <stdlib.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 void extract_from_memory(const char* buffer, size_t size)
 {
@@ -158,12 +157,12 @@ void extract_from_memory(const char* buffer, size_t size)
 
 ### 3. 设置图片解析回调并自行实现识别（C 接口）
 
-通过 `doctotext_extractor_params_set_image_parser_callback()`（C++ 接口为 `PlainTextExtractor::setImageParserCallback()`）注册回调后，独立图片文件会直接触发该回调；若还需要解析文档（PDF/Word/PPT/Excel/ODF）内的插图，需同时调用 `doctotext_extractor_params_set_parse_document_images(params, 1)` 开启（默认关闭）。DocToText 会在回调返回后立即拷贝返回的 `const char*` 字符串（因此多线程场景下使用 `thread_local` 或调用方托管缓冲区返回即可安全复用）：
+通过 doctotext_extractor_params_set_image_parser_callback()（C++ 接口为 PlainTextExtractor::setImageParserCallback()）注册回调后，独立图片文件会直接触发该回调；若还需要解析文档（PDF/Word/PPT/Excel/ODF）内的插图，需同时调用 doctotext_extractor_params_set_parse_document_images(params, 1) 开启（默认关闭）。DocToText 会在回调返回后立即拷贝返回的 const char* 字符串（因此多线程场景下使用 thread_local 或调用方托管缓冲区返回即可安全复用）：
 
 ```c
 #include <stdio.h>
 #include <string.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 // 当解析到独立图像或（开启 parse_document_images 时）PDF/Word/PPT/Excel/ODF 中的内嵌插图时触发
 // 请在此回调中自行实现图片解析 / OCR 逻辑，并返回 UTF-8 文本（或返回 "" / NULL）
@@ -194,7 +193,7 @@ int main()
 
 ```c
 #include <stdio.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 int main()
 {
@@ -217,7 +216,7 @@ int main()
 ```c
 #include <stdio.h>
 #include <string.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 int main()
 {
@@ -243,9 +242,11 @@ int main()
 ### 6. C++ API（备选用例）
 
 ```cpp
+// x86_64 Linux 下 libdoctotext.so 默认使用 -D_GLIBCXX_USE_CXX11_ABI=0 编译：
+// g++ -D_GLIBCXX_USE_CXX11_ABI=0 example.cpp -I./build -L./build -ldoctotext -Wl,-rpath,./build -o example && ./example
 #include <iostream>
 #include <string>
-#include <doctotext/plain_text_extractor.h>
+#include "plain_text_extractor.h"
 
 int main()
 {
@@ -261,7 +262,7 @@ int main()
 
 ### 7. 面向 RAG 与大模型数据管道的 Python 极简集成（基于 ctypes）
 
-在构建大模型（LLM）数据管道、语料清洗或 RAG（检索增强生成）知识库时，DocToText 可直接通过 Python 标准库 `ctypes` 加载，**零第三方依赖**，解析速度比纯 Python 解析器（如 `pypdf`, `python-docx`）快 **10 ~ 50 倍**：
+在构建大模型（LLM）数据管道、语料清洗或 RAG（检索增强生成）知识库时，DocToText 可直接通过 Python 标准库 ctypes 加载，零第三方依赖，解析速度显著快于纯 Python 解析器（如 pypdf、python-docx）：
 
 ```python
 import ctypes
@@ -296,7 +297,7 @@ print(text)
 
 ```c
 #include <stdio.h>
-#include <doctotext/doctotext_c_api.h>
+#include "doctotext_c_api.h"
 
 void parse_with_status(const char* path)
 {
@@ -320,19 +321,19 @@ void parse_with_status(const char* path)
 
 ```bash
 # 提取文档正文至标准输出
-./doctotext sample.docx
+./build/doctotext sample.docx
 
 # 压缩 PDF / 排版产生的多余空白与空行
-./doctotext --compact-whitespace paper.pdf
+./build/doctotext --compact-whitespace paper.pdf
 
 # 指定按纯文本/多编码检测提取源码或 CSS
-./doctotext --txt app.css
+./build/doctotext --txt app.css
 
 # 提取文档元数据
-./doctotext --meta paper.pdf
+./build/doctotext --meta paper.pdf
 
 # Unix 管道组合处理
-./doctotext report.doc | grep -i "confidential" | head -n 10
+./build/doctotext report.doc | grep -i "confidential" | head -n 10
 ```
 
 ---
@@ -355,7 +356,7 @@ sudo apt-get update && sudo apt-get install -y build-essential autoconf automake
 ```bash
 make -j$(nproc)
 ```
-编译产物（`doctotext` 可执行程序、`libdoctotext.so` 共享库及头文件）自动输出至 `build/` 目录。
+编译产物（doctotext 可执行程序、libdoctotext.so 共享库及头文件）自动输出至 build/ 目录。
 
 ### Windows (MSYS2 + MinGW-w64)
 
@@ -381,33 +382,33 @@ make -j$(sysctl -n hw.ncpu)
 
 ## 验证与测试
 
-- **全量回归测试**：
+- 全量回归测试：
   ```bash
   make test
   ```
   执行覆盖二进制 OLE、OOXML、ODF 及多编码纯文本文件的自动化回归测试集。
 
-- **图像与内嵌 OCR 测试**：
+- 图像与内嵌 OCR 测试：
   ```bash
   make test_img
   # 或直接指定单个文档测试：
   LD_LIBRARY_PATH=./build ./tests/test_img_runner tests_img/embedded_image2.pdf
   ```
-  处理 `tests_img/` 目录下的独立图片（PNG, JPEG, WebP, BMP, TIFF, GIF）、内嵌图片复合文档及扫描件，输出实测 OCR 识别结果。
+  处理 tests_img/ 目录下的独立图片（PNG, JPEG, WebP, BMP, TIFF, GIF）、内嵌图片复合文档及扫描件，输出实测 OCR 识别结果。
 
-- **左右分栏文档对比工作台 (`examples/viewer`)**：
+- 左右分栏文档对比工作台（examples/viewer）：
   ```bash
   ./examples/run_viewer.sh
   # 可选参数: ./examples/run_viewer.sh --port 9000 --dir ./tests --tika-jar /path/to/tika-app.jar
   ```
-  启动零外部依赖的本地 Web 对比页面，左侧支持 PDF 插件 / `pdftoppm` 栅格 / LibreOffice 文档预览，右侧对比 DocToText、PP-OCRv6 与 Apache Tika 解析输出。跨机部署与三方依赖说明见 [examples/README.md](examples/README.md)。
+  启动零外部依赖的本地 Web 对比页面，左侧支持 PDF 插件 / pdftoppm 栅格 / LibreOffice 文档预览，右侧对比 DocToText、PP-OCRv6 与 Apache Tika 解析输出。跨机部署与三方依赖说明见 [examples/README.md](examples/README.md)。
 
 ---
 
 ## 许可证与致谢
 
-- 最初由 **[SILVERCODERS](http://silvercoders.com/)** 开发 (2006–2013)。
-- 由 **lithiumFlower** 维护并现代化 (2020–2022)。
-- 由 **[lilucpp](https://github.com/lilucpp)** 维护 (2025–至今)。
+- 最初由 [SILVERCODERS](http://silvercoders.com/) 开发 (2006–2013)。
+- 由 lithiumFlower 维护并现代化 (2020–2022)。
+- 由 [lilucpp](https://github.com/lilucpp) 维护 (2025–至今)。
 
-本项目采用 **GNU General Public License version 2 (GPL-2.0)** 许可证。详见 [COPYING.GPL](COPYING.GPL)。
+本项目采用 GNU General Public License version 2 (GPL-2.0) 许可证。详见 [COPYING.GPL](COPYING.GPL)。
