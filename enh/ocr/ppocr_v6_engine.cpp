@@ -301,7 +301,8 @@ void SortRegionReadingOrder(std::vector<BoxEntry>& region,
                             std::vector<BoxEntry>& ordered,
                             std::vector<size_t>& row_ids,
                             size_t& next_row_id,
-                            int depth) {
+                            int depth,
+                            bool skip_column_split) {
     if (region.empty()) return;
     if (region.size() == 1 || depth >= 12) {
         auto rows = ClusterEntriesIntoRows(std::move(region));
@@ -342,18 +343,20 @@ void SortRegionReadingOrder(std::vector<BoxEntry>& region,
     const float median_h = ComputeMedianHeight(region);
 
     // 1. Clean vertical column gutter split (e.g., 2-column / 3-column prose layout).
-    auto x_cols = TryCleanXSplit(region, median_h, reg_w);
-    if (!x_cols.empty()) {
-        for (auto& col : x_cols) {
-            SortRegionReadingOrder(col, ordered, row_ids, next_row_id, depth + 1);
+    if (!skip_column_split) {
+        auto x_cols = TryCleanXSplit(region, median_h, reg_w);
+        if (!x_cols.empty()) {
+            for (auto& col : x_cols) {
+                SortRegionReadingOrder(col, ordered, row_ids, next_row_id, depth + 1, skip_column_split);
+            }
+            return;
         }
-        return;
     }
 
     // 2. If a few spanning headers/footers/page-numbers cross a dominant vertical gutter,
     //    peel Y-strips around them using a 1D crossing-count sweep and re-try X-split on
     //    consecutive non-crossing Y-blocks (accepted only if at least one block X-splits cleanly).
-    if (region.size() >= 7) {
+    if (!skip_column_split && region.size() >= 7) {
         std::vector<float> x_coords;
         x_coords.reserve(region.size() * 2);
         const float min_cand_x = reg_left + 0.15f * reg_w;
@@ -452,7 +455,7 @@ void SortRegionReadingOrder(std::vector<BoxEntry>& region,
                 }
                 if (y_blocks.size() >= 2 && any_block_x_splits) {
                     for (auto& blk : y_blocks) {
-                        SortRegionReadingOrder(blk, ordered, row_ids, next_row_id, depth + 1);
+                        SortRegionReadingOrder(blk, ordered, row_ids, next_row_id, depth + 1, skip_column_split);
                     }
                     return;
                 }
@@ -473,11 +476,43 @@ void SortRegionReadingOrder(std::vector<BoxEntry>& region,
     }
 }
 
-std::vector<size_t> SortBoxesReadingOrder(std::vector<OcrBox>& boxes) {
+double EstimateSkewDeg(const std::vector<OcrBox>& boxes,
+                       double min_width_px = 35.0,
+                       double min_aspect = 2.0,
+                       size_t* out_sample_count = nullptr,
+                       double* out_iqr_deg = nullptr) {
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    std::vector<double> angles;
+    angles.reserve(boxes.size());
+    for (const auto& b : boxes) {
+        if (b.points.size() < 4) continue;
+        const double dx = static_cast<double>(b.points[1].x - b.points[0].x);
+        const double dy = static_cast<double>(b.points[1].y - b.points[0].y);
+        const double w = std::hypot(dx, dy);
+        const double h = std::hypot(static_cast<double>(b.points[2].x - b.points[0].x),
+                                    static_cast<double>(b.points[2].y - b.points[0].y));
+        if (w >= h * min_aspect && w >= min_width_px) {
+            angles.push_back(std::atan2(dy, dx) * kRadToDeg);
+        }
+    }
+    if (out_sample_count) *out_sample_count = angles.size();
+    if (angles.size() < 2) {
+        if (out_iqr_deg) *out_iqr_deg = 0.0;
+        return 0.0;
+    }
+    std::sort(angles.begin(), angles.end());
+    if (out_iqr_deg) {
+        *out_iqr_deg = angles[(angles.size() * 3) / 4] - angles[angles.size() / 4];
+    }
+    return angles[angles.size() / 2];
+}
+
+std::vector<size_t> SortBoxesReadingOrder(std::vector<OcrBox>& boxes, bool skip_column_split = false) {
     if (boxes.empty()) return {};
 
     std::vector<BoxEntry> entries;
     entries.reserve(boxes.size());
+    double sum_cx = 0.0;
     for (size_t i = 0; i < boxes.size(); ++i) {
         if (boxes[i].points.size() < 4) continue;
         const BoxAabb aabb = ComputeBoxAabb(boxes[i]);
@@ -489,6 +524,32 @@ std::vector<size_t> SortBoxesReadingOrder(std::vector<OcrBox>& boxes) {
         const float oriented_h = std::max(1.0f, 0.5f * (h_left + h_right));
         const float true_h = std::min(aabb.bottom - aabb.top, oriented_h);
         entries.push_back({i, aabb.left, aabb.right, aabb.top, aabb.bottom, true_h});
+        sum_cx += 0.5 * static_cast<double>(aabb.left + aabb.right);
+    }
+
+    // Coordinate-only micro-skew row alignment compensation using longer boxes (>=90px, width>=3*height)
+    // so short 0-deg quantized boxes do not mask a uniform 0.5..2.0 deg card/scan tilt.
+    constexpr double kMicroSkewMinWidthPx = 90.0;
+    constexpr double kMicroSkewMinAspect = 3.0;
+    constexpr size_t kMinMicroSkewSamples = 5;
+    constexpr double kMinMicroSkewDeg = 0.5;
+    constexpr double kMaxMicroSkewDeg = 2.0;
+    constexpr double kMaxMicroSkewIqrDeg = 0.8;
+    constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+    size_t skew_cnt = 0;
+    double skew_iqr = 0.0;
+    const double skew_deg = EstimateSkewDeg(boxes, kMicroSkewMinWidthPx, kMicroSkewMinAspect, &skew_cnt, &skew_iqr);
+    if (!entries.empty() && skew_cnt >= kMinMicroSkewSamples &&
+        std::abs(skew_deg) >= kMinMicroSkewDeg && std::abs(skew_deg) < kMaxMicroSkewDeg &&
+        skew_iqr <= kMaxMicroSkewIqrDeg) {
+        const float mean_cx = static_cast<float>(sum_cx / static_cast<double>(entries.size()));
+        const float slope = static_cast<float>(std::tan(skew_deg * kDegToRad));
+        for (auto& e : entries) {
+            const float cx = 0.5f * (e.left + e.right);
+            const float dy = -slope * (cx - mean_cx);
+            e.top += dy;
+            e.bottom += dy;
+        }
     }
 
     std::vector<BoxEntry> ordered;
@@ -496,7 +557,7 @@ std::vector<size_t> SortBoxesReadingOrder(std::vector<OcrBox>& boxes) {
     std::vector<size_t> row_ids;
     row_ids.reserve(entries.size());
     size_t next_row_id = 0;
-    SortRegionReadingOrder(entries, ordered, row_ids, next_row_id, 0);
+    SortRegionReadingOrder(entries, ordered, row_ids, next_row_id, 0, skip_column_split);
 
     std::vector<OcrBox> sorted_boxes;
     sorted_boxes.reserve(ordered.size());
@@ -597,27 +658,6 @@ cv::Mat Rotate90Step(const cv::Mat& src, int cw_deg) {
     else if (d == 180) cv::rotate(src, out, cv::ROTATE_180);
     else if (d == 270) cv::rotate(src, out, cv::ROTATE_90_COUNTERCLOCKWISE);
     return out;
-}
-
-double EstimateSkewDeg(const std::vector<OcrBox>& boxes) {
-    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
-    std::vector<double> angles;
-    angles.reserve(boxes.size());
-    for (const auto& b : boxes) {
-        if (b.points.size() < 4) continue;
-        const double dx = static_cast<double>(b.points[1].x - b.points[0].x);
-        const double dy = static_cast<double>(b.points[1].y - b.points[0].y);
-        const double w = std::hypot(dx, dy);
-        const double h = std::hypot(static_cast<double>(b.points[2].x - b.points[0].x),
-                                    static_cast<double>(b.points[2].y - b.points[0].y));
-        if (w >= h * 2.0 && w >= 35.0) {
-            angles.push_back(std::atan2(dy, dx) * kRadToDeg);
-        }
-    }
-    if (angles.size() < 2) return 0.0;
-    const auto a_mid = static_cast<std::ptrdiff_t>(angles.size() / 2);
-    std::nth_element(angles.begin(), angles.begin() + a_mid, angles.end());
-    return angles[angles.size() / 2];
 }
 
 std::vector<cv::Rect> DetectWiredTableCells(const cv::Mat& bgr) {
@@ -956,26 +996,28 @@ std::string FormatTabularAlignedText(const std::vector<OcrLine>& lines,
     struct VisualRow {
         std::vector<size_t> idxs;
         float first_left = 0.0f;
-        bool has_tab = false;
+        size_t col_tabs = 0;
     };
 
     std::vector<VisualRow> rows;
     std::vector<float> lefts;
     std::vector<float> char_widths;
     size_t tab_rows = 0;
+    size_t multi_col_rows = 0;
 
     for (size_t i = 0; i < lines.size(); ++i) {
         const BoxAabb aabb = ComputeBoxAabb(lines[i].box);
         if (rows.empty() || line_row_ids[i] != line_row_ids[rows.back().idxs.back()]) {
-            rows.push_back({{i}, aabb.left, false});
+            rows.push_back({{i}, aabb.left, 0});
             lefts.push_back(aabb.left);
         } else {
             auto& row = rows.back();
             const BoxAabb prev_aabb = ComputeBoxAabb(lines[row.idxs.back()].box);
             const float min_h = std::min(prev_aabb.height(), aabb.height());
-            if (!row.has_tab && aabb.left - prev_aabb.right > 1.8f * min_h) {
-                row.has_tab = true;
-                ++tab_rows;
+            if (aabb.left - prev_aabb.right > 1.8f * min_h) {
+                ++row.col_tabs;
+                if (row.col_tabs == 1) ++tab_rows;
+                if (row.col_tabs == 2) ++multi_col_rows;
             }
             row.idxs.push_back(i);
         }
@@ -986,7 +1028,9 @@ std::string FormatTabularAlignedText(const std::vector<OcrLine>& lines,
         }
     }
 
-    if (rows.size() < 6 || tab_rows < 4 || tab_rows * 2 < rows.size() || char_widths.empty()) {
+    // Require >= 2 rows with >= 3 columns (col_tabs >= 2) so genuine multi-column tables keep
+    // alignment spaces while 2-column tickets/cards (e.g. train tickets) avoid spurious padding.
+    if (rows.size() < 6 || tab_rows < 4 || tab_rows * 2 < rows.size() || multi_col_rows < 2 || char_widths.empty()) {
         return "";
     }
 
@@ -1017,10 +1061,545 @@ std::string FormatTabularAlignedText(const std::vector<OcrLine>& lines,
     return out;
 }
 
+bool ParseBoolOpt(const std::string& val) {
+    std::string low = val;
+    std::transform(low.begin(), low.end(), low.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return low == "1" || low == "true" || low == "yes" || low == "on";
+}
+
+bool HasNonAsciiUtf8(const std::string& s) {
+    for (unsigned char ch : s) {
+        if (ch >= 0x80) return true;
+    }
+    return false;
+}
+
+bool HasAsciiLower(const std::string& s) {
+    for (unsigned char ch : s) {
+        if (ch >= 'a' && ch <= 'z') return true;
+    }
+    return false;
+}
+
+bool HasAsciiUpper(const std::string& s) {
+    for (unsigned char ch : s) {
+        if (ch >= 'A' && ch <= 'Z') return true;
+    }
+    return false;
+}
+
+bool HasAsciiDigit(const std::string& s) {
+    for (unsigned char ch : s) {
+        if (std::isdigit(ch) != 0) return true;
+    }
+    return false;
+}
+
+std::vector<cv::Rect> DetectRedStampBoxes(const cv::Mat& bgr) {
+    std::vector<cv::Rect> boxes;
+    if (bgr.empty() || bgr.channels() < 3 || bgr.cols < 120 || bgr.rows < 120) {
+        return boxes;
+    }
+    cv::Mat red_mask(bgr.rows, bgr.cols, CV_8UC1, cv::Scalar(0));
+    for (int y = 0; y < bgr.rows; ++y) {
+        const cv::Vec3b* src = bgr.ptr<cv::Vec3b>(y);
+        uchar* dst = red_mask.ptr<uchar>(y);
+        for (int x = 0; x < bgr.cols; ++x) {
+            const int r = src[x][2];
+            const int max_bg = std::max(src[x][0], src[x][1]);
+            // Saturated crimson stamp ink (excludes warm wood desks and pale pink watermarks).
+            if (r >= 110 && static_cast<float>(r) > 1.45f * static_cast<float>(max_bg)) {
+                dst[x] = 255;
+            }
+        }
+    }
+    const int min_len = std::max(24, std::min(bgr.cols, bgr.rows) / 14);
+    cv::Mat horiz, vert;
+    cv::morphologyEx(red_mask, horiz, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(min_len, 1)));
+    cv::morphologyEx(red_mask, vert, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(1, min_len)));
+    if (cv::countNonZero(horiz) < min_len * 2 || cv::countNonZero(vert) < min_len * 2) {
+        return boxes;
+    }
+    cv::Mat grid = horiz | vert;
+    cv::dilate(grid, grid, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(7, 7)));
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(grid, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    for (const auto& cnt : contours) {
+        const cv::Rect r = cv::boundingRect(cnt);
+        if (r.width >= 50 && r.height >= 50 &&
+            r.width < static_cast<int>(bgr.cols * 0.45) &&
+            r.height < static_cast<int>(bgr.rows * 0.45)) {
+            boxes.push_back(r);
+        }
+    }
+    return boxes;
+}
+
+bool SplitSubLabelPrefix(const std::string& raw, std::string& out_sub, std::string& out_tail) {
+    const std::string s = TrimAsciiSpaces(raw);
+    if (s.empty() || HasAsciiDigit(s)) return false;
+
+    size_t split_pos = 0;
+    while (split_pos < s.size() && static_cast<unsigned char>(s[split_pos]) < 0x80) {
+        ++split_pos;
+    }
+    if (split_pos == 0) return false;
+    const std::string prefix = TrimAsciiSpaces(s.substr(0, split_pos));
+    if (prefix.empty()) return false;
+    const bool looks_like_sub = HasAsciiLower(prefix) || prefix == "M&F";
+    if (!looks_like_sub) return false;
+
+    out_sub = prefix;
+    out_tail = TrimAsciiSpaces(s.substr(split_pos));
+    return true;
+}
+
+bool IsBilingualHeaderCell(const std::string& s) {
+    if (s.size() > 44 || !HasNonAsciiUtf8(s) || !HasAsciiUpper(s) || HasAsciiLower(s)) {
+        return false;
+    }
+    int consec_digits = 0;
+    for (unsigned char ch : s) {
+        if (std::isdigit(ch) != 0) {
+            if (++consec_digits >= 4) return false;
+        } else {
+            consec_digits = 0;
+        }
+    }
+    return true;
+}
+
+struct CardCell {
+    float left = 0.0f;
+    float right = 0.0f;
+    float top = 0.0f;
+    float bottom = 0.0f;
+    std::string text;
+};
+
+struct CardRow {
+    std::vector<CardCell> cells;
+    float top = 0.0f;
+    float bottom = 0.0f;
+    bool is_special_block = false;
+};
+
+struct CardSealNote {
+    float y = 0.0f;
+    std::string text;
+};
+
+std::vector<CardSealNote> IsolateRedSealBlocks(const cv::Mat& norm_bgr,
+                                               const std::vector<OcrLine>& lines,
+                                               const std::vector<size_t>& line_row_ids,
+                                               std::vector<bool>& consumed) {
+    std::vector<CardSealNote> seal_notes;
+    const auto red_boxes = DetectRedStampBoxes(norm_bgr);
+    for (const auto& rb : red_boxes) {
+        std::vector<size_t> inside;
+        for (size_t li = 0; li < lines.size(); ++li) {
+            if (consumed[li]) continue;
+            const BoxAabb ab = ComputeBoxAabb(lines[li].box);
+            const cv::Point2i cpt(static_cast<int>(std::round(0.5f * (ab.left + ab.right))),
+                                  static_cast<int>(std::round(0.5f * (ab.top + ab.bottom))));
+            if (rb.contains(cpt)) {
+                inside.push_back(li);
+            }
+        }
+        if (inside.size() < 2) continue;
+
+        std::vector<size_t> row_set;
+        for (size_t li : inside) {
+            if (std::find(row_set.begin(), row_set.end(), line_row_ids[li]) == row_set.end()) {
+                row_set.push_back(line_row_ids[li]);
+            }
+        }
+        if (row_set.size() < 2) continue;
+
+        bool has_outside_neighbor = false;
+        for (size_t li = 0; li < lines.size(); ++li) {
+            if (consumed[li] || std::find(inside.begin(), inside.end(), li) != inside.end()) continue;
+            const BoxAabb ab = ComputeBoxAabb(lines[li].box);
+            if (ab.bottom >= static_cast<float>(rb.y) - 20.0f &&
+                ab.top <= static_cast<float>(rb.y + rb.height) + 20.0f) {
+                has_outside_neighbor = true;
+                break;
+            }
+        }
+        if (!has_outside_neighbor) continue;
+
+        bool has_cjk = false;
+        bool has_upper_ascii = false;
+        for (size_t li : inside) {
+            if (HasNonAsciiUtf8(lines[li].text)) has_cjk = true;
+            if (HasAsciiUpper(lines[li].text)) has_upper_ascii = true;
+        }
+        // Only treat pure-CJK enclosed blocks (e.g. driving license authority seal) as stamps;
+        // skip ASCII field frames (e.g. boarding pass "GATE / G11") or noisy Latin emblem fragments.
+        if (!has_cjk || has_upper_ascii) continue;
+
+        std::string seal_txt = "[签章] ";
+        float min_y = ComputeBoxAabb(lines[inside.front()].box).top;
+        for (size_t li : inside) {
+            consumed[li] = true;
+            seal_txt += lines[li].text;
+            min_y = std::min(min_y, ComputeBoxAabb(lines[li].box).top);
+        }
+        seal_notes.push_back({min_y - 1.0f, std::move(seal_txt)});
+    }
+    return seal_notes;
+}
+
+std::string ExtractPortraitNote(const std::vector<OcrLine>& lines,
+                                float img_w,
+                                float med_h,
+                                std::vector<bool>& consumed) {
+    std::vector<size_t> portrait_indices;
+    for (size_t li = 0; li < lines.size(); ++li) {
+        if (consumed[li]) continue;
+        if (lines[li].text.find("照片") == std::string::npos &&
+            lines[li].text.find("免冠") == std::string::npos) {
+            continue;
+        }
+        const BoxAabb anchor = ComputeBoxAabb(lines[li].box);
+        if (anchor.left < 0.58f * img_w || anchor.width() > 0.28f * img_w) continue;
+        for (size_t lj = 0; lj < lines.size(); ++lj) {
+            if (consumed[lj]) continue;
+            const BoxAabb ab = ComputeBoxAabb(lines[lj].box);
+            if (ab.left >= anchor.left - 45.0f && ab.right <= anchor.right + 45.0f &&
+                ab.width() <= 0.28f * img_w && !HasAsciiDigit(lines[lj].text) &&
+                HasNonAsciiUtf8(lines[lj].text) && CountUtf8Codepoints(lines[lj].text) <= 6 &&
+                std::abs(ab.top - anchor.top) <= 3.0f * med_h) {
+                portrait_indices.push_back(lj);
+            }
+        }
+        break;
+    }
+    if (portrait_indices.empty()) return "";
+
+    std::sort(portrait_indices.begin(), portrait_indices.end());
+    portrait_indices.erase(std::unique(portrait_indices.begin(), portrait_indices.end()), portrait_indices.end());
+    std::string portrait_note = "[照片区]";
+    for (size_t idx : portrait_indices) {
+        consumed[idx] = true;
+        portrait_note += " " + lines[idx].text;
+    }
+    return portrait_note;
+}
+
+void AttachSubLabelToLabel(std::string& lbl_txt, const std::string& sub_txt) {
+    // If OCR fused CJK label and trailing ASCII/digits (e.g. "有效起始日期2009-02-10"),
+    // insert "(Valid From)" right after the CJK label prefix before trailing digits/spaces.
+    size_t pos = 0;
+    while (pos < lbl_txt.size() && static_cast<unsigned char>(lbl_txt[pos]) >= 0x80) {
+        ++pos;
+    }
+    const bool has_trailing_digits =
+        (pos > 0 && pos < lbl_txt.size() &&
+         std::any_of(lbl_txt.begin() + static_cast<std::ptrdiff_t>(pos), lbl_txt.end(),
+                     [](unsigned char ch) { return std::isdigit(ch) != 0; }));
+    if (has_trailing_digits) {
+        const std::string tail = TrimAsciiSpaces(lbl_txt.substr(pos));
+        lbl_txt.replace(pos, lbl_txt.size() - pos, "(" + sub_txt + ") " + tail);
+    } else {
+        lbl_txt += "(" + sub_txt + ")";
+    }
+}
+
+void FoldBilingualSubLabels(std::vector<CardRow>& rows, float img_w, float med_h) {
+    for (size_t r = 0; r + 1 < rows.size(); ++r) {
+        if (rows[r].is_special_block || rows[r + 1].is_special_block) continue;
+        if (rows[r + 1].top - rows[r].bottom > 0.90f * med_h) continue;
+
+        auto& upper = rows[r].cells;
+        auto& lower = rows[r + 1].cells;
+        std::vector<bool> drop_lower(lower.size(), false);
+        bool any_folded = false;
+
+        for (size_t ci = 0; ci < lower.size(); ++ci) {
+            std::string sub_prefix, sub_tail;
+            if (!SplitSubLabelPrefix(lower[ci].text, sub_prefix, sub_tail)) continue;
+            const float sw = std::max(1.0f, lower[ci].right - lower[ci].left);
+
+            int best_ui = -1;
+            float best_ov = 0.0f;
+            for (size_t ui = 0; ui < upper.size(); ++ui) {
+                const std::string& utxt = upper[ui].text;
+                const bool already_has_sub =
+                    IsBilingualHeaderCell(utxt) || HasAsciiLower(utxt) ||
+                    utxt.find('(') != std::string::npos || utxt.find("（") != std::string::npos;
+                if (!HasNonAsciiUtf8(utxt) || already_has_sub) continue;
+
+                const float lw = std::max(1.0f, upper[ui].right - upper[ui].left);
+                const float ov = std::min(upper[ui].right, lower[ci].right) - std::max(upper[ui].left, lower[ci].left);
+                if (ov >= 0.35f * std::min(sw, lw) && ov > best_ov) {
+                    best_ov = ov;
+                    best_ui = static_cast<int>(ui);
+                }
+            }
+            if (best_ui < 0) continue;
+
+            auto& target_cell = upper[static_cast<size_t>(best_ui)];
+            AttachSubLabelToLabel(target_cell.text, sub_prefix);
+            drop_lower[ci] = true;
+            any_folded = true;
+            if (!sub_tail.empty()) {
+                target_cell.text += " " + sub_tail;
+                target_cell.right = std::max(target_cell.right, lower[ci].right);
+            } else if (ci + 1 < lower.size() && !drop_lower[ci + 1]) {
+                std::string dummy_sub, dummy_tail;
+                if (!SplitSubLabelPrefix(lower[ci + 1].text, dummy_sub, dummy_tail)) {
+                    const float next_gap = lower[ci + 1].left - lower[ci].right;
+                    const float limit_right = (static_cast<size_t>(best_ui) + 1 < upper.size())
+                        ? upper[static_cast<size_t>(best_ui) + 1].left
+                        : img_w;
+                    if (next_gap <= 3.0f * med_h && lower[ci + 1].left < limit_right) {
+                        target_cell.text += " " + lower[ci + 1].text;
+                        target_cell.right = std::max(target_cell.right, lower[ci + 1].right);
+                        drop_lower[ci + 1] = true;
+                    }
+                }
+            }
+        }
+        if (any_folded) {
+            std::vector<CardCell> kept;
+            for (size_t ci = 0; ci < lower.size(); ++ci) {
+                if (!drop_lower[ci]) kept.push_back(std::move(lower[ci]));
+            }
+            lower = std::move(kept);
+        }
+    }
+    rows.erase(std::remove_if(rows.begin(), rows.end(), [](const CardRow& r) { return r.cells.empty(); }), rows.end());
+}
+
+void InsertSealNotesByY(std::vector<CardRow>& rows, const std::vector<CardSealNote>& seal_notes, float med_h) {
+    // Linear scan preserves order even if un-deskewed raw BoxAabb::top values on slight tilt are non-monotonic.
+    for (const auto& sn : seal_notes) {
+        CardRow seal_row;
+        seal_row.top = sn.y;
+        seal_row.bottom = sn.y + med_h;
+        seal_row.is_special_block = true;
+        seal_row.cells.push_back({0.0f, 0.0f, sn.y, sn.y + med_h, sn.text});
+        auto it = std::find_if(rows.begin(), rows.end(),
+                               [&](const CardRow& r) { return r.top >= seal_row.top; });
+        rows.insert(it, std::move(seal_row));
+    }
+}
+
+void MergeCardRowTokens(std::vector<CardRow>& rows) {
+    const bool card_has_multiple_rows = (rows.size() > 1);
+    for (auto& row : rows) {
+        if (row.is_special_block || row.cells.size() <= 1) continue;
+        std::vector<CardCell> merged_cells;
+        merged_cells.push_back(std::move(row.cells[0]));
+        for (size_t ci = 1; ci < row.cells.size(); ++ci) {
+            auto& prev = merged_cells.back();
+            const float min_h = std::min(std::max(1.0f, prev.bottom - prev.top),
+                                         std::max(1.0f, row.cells[ci].bottom - row.cells[ci].top));
+            const bool starts_new_cjk_header =
+                HasNonAsciiUtf8(row.cells[ci].text) &&
+                static_cast<unsigned char>(row.cells[ci].text[0]) >= 0x80 &&
+                IsBilingualHeaderCell(prev.text) &&
+                (row.cells[ci].left - prev.right > 0.8f * min_h);
+            const bool separate_bilingual_headers =
+                IsBilingualHeaderCell(prev.text) && IsBilingualHeaderCell(row.cells[ci].text) &&
+                (row.cells[ci].left - prev.right > 0.8f * min_h);
+            if (!separate_bilingual_headers && !starts_new_cjk_header &&
+                (!card_has_multiple_rows || row.cells[ci].left - prev.right <= 1.8f * min_h)) {
+                prev.right = std::max(prev.right, row.cells[ci].right);
+                prev.top = std::min(prev.top, row.cells[ci].top);
+                prev.bottom = std::max(prev.bottom, row.cells[ci].bottom);
+                prev.text += " " + row.cells[ci].text;
+            } else {
+                merged_cells.push_back(std::move(row.cells[ci]));
+            }
+        }
+        row.cells = std::move(merged_cells);
+    }
+}
+
+void JoinWrappedCjkContinuations(std::vector<CardRow>& rows, float img_w, float med_h) {
+    for (size_t r = 0; r + 1 < rows.size();) {
+        auto& cur = rows[r];
+        auto& nxt = rows[r + 1];
+        if (!cur.is_special_block && !nxt.is_special_block &&
+            cur.cells.size() == 1 && nxt.cells.size() == 1 &&
+            cur.cells[0].left <= 0.25f * img_w &&
+            nxt.top - cur.bottom <= 1.2f * med_h &&
+            nxt.cells[0].left >= cur.cells[0].left + 0.4f * med_h &&
+            nxt.cells[0].left <= 0.45f * img_w &&
+            HasNonAsciiUtf8(cur.cells[0].text) && HasNonAsciiUtf8(nxt.cells[0].text) &&
+            !IsBilingualHeaderCell(cur.cells[0].text) && !IsBilingualHeaderCell(nxt.cells[0].text) &&
+            nxt.cells[0].text.find("：") == std::string::npos &&
+            nxt.cells[0].text.find(':') == std::string::npos) {
+            cur.cells[0].text += nxt.cells[0].text;
+            cur.cells[0].right = std::max(cur.cells[0].right, nxt.cells[0].right);
+            cur.bottom = std::max(cur.bottom, nxt.bottom);
+            rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(r + 1));
+        } else {
+            ++r;
+        }
+    }
+}
+
+bool IsBilingualHeaderRow(const CardRow& r) {
+    if (r.is_special_block || r.cells.size() < 2) return false;
+    size_t hdr_cnt = 0;
+    for (const auto& c : r.cells) {
+        if (IsBilingualHeaderCell(c.text)) ++hdr_cnt;
+    }
+    return hdr_cnt >= 2;
+}
+
+bool TryFormatStackedHeaderPair(const std::vector<CardRow>& rows,
+                                size_t r,
+                                float med_h,
+                                std::string& out_line,
+                                size_t& out_next_r) {
+    if (!IsBilingualHeaderRow(rows[r]) || r + 1 >= rows.size() ||
+        rows[r + 1].is_special_block || IsBilingualHeaderRow(rows[r + 1]) ||
+        rows[r + 1].top - rows[r].bottom > 2.2f * med_h) {
+        return false;
+    }
+
+    const auto& hdrs = rows[r].cells;
+    std::vector<std::string> vals(hdrs.size());
+    size_t next_r = r + 1;
+    size_t total_assigned = 0;
+    for (size_t probe_r = r + 1; probe_r < std::min(rows.size(), r + 3); ++probe_r) {
+        if (rows[probe_r].is_special_block || IsBilingualHeaderRow(rows[probe_r])) break;
+        if (rows[probe_r].top - rows[r].bottom > 2.8f * med_h) break;
+        bool all_fit = true;
+        std::vector<size_t> assigned_idx(rows[probe_r].cells.size(), SIZE_MAX);
+        for (size_t vi = 0; vi < rows[probe_r].cells.size(); ++vi) {
+            const auto& vc = rows[probe_r].cells[vi];
+            if (IsBilingualHeaderCell(vc.text)) {
+                all_fit = false;
+                break;
+            }
+            const float vcx = 0.5f * (vc.left + vc.right);
+            int best_hi = -1;
+            float best_score = 1e9f;
+            for (size_t hi = 0; hi < hdrs.size(); ++hi) {
+                const auto& hc = hdrs[hi];
+                const float hcx = 0.5f * (hc.left + hc.right);
+                const float ov = std::min(hc.right, vc.right) - std::max(hc.left, vc.left);
+                const float dist = (ov >= 0.0f) ? -ov : std::abs(vcx - hcx);
+                if ((vc.left <= hc.right + 2.2f * med_h && vc.right >= hc.left - 2.2f * med_h) &&
+                    dist < best_score) {
+                    best_score = dist;
+                    best_hi = static_cast<int>(hi);
+                }
+            }
+            if (best_hi < 0) {
+                all_fit = false;
+                break;
+            }
+            assigned_idx[vi] = static_cast<size_t>(best_hi);
+        }
+        if (!all_fit) break;
+        for (size_t vi = 0; vi < rows[probe_r].cells.size(); ++vi) {
+            const size_t hi = assigned_idx[vi];
+            if (!vals[hi].empty()) vals[hi] += " ";
+            vals[hi] += rows[probe_r].cells[vi].text;
+            ++total_assigned;
+        }
+        next_r = probe_r + 1;
+    }
+    if (total_assigned == 0) return false;
+
+    out_line.clear();
+    for (size_t hi = 0; hi < hdrs.size(); ++hi) {
+        if (hi > 0) out_line += " | ";
+        out_line += hdrs[hi].text;
+        if (!vals[hi].empty()) {
+            out_line += ": " + vals[hi];
+        }
+    }
+    out_next_r = next_r;
+    return true;
+}
+
+// Formats ID cards, driving licenses, boarding passes, and tickets in --ocr-card mode:
+// isolates red stamp borders & right portrait placeholders, joins wrapped CJK continuations,
+// folds bilingual sub-labels, and pairs stacked header-above-value slots.
+std::string FormatCardDisplayText(const cv::Mat& norm_bgr,
+                                  const std::vector<OcrLine>& lines,
+                                  const std::vector<size_t>& line_row_ids) {
+    if (lines.empty() || lines.size() != line_row_ids.size()) {
+        return "";
+    }
+
+    const float img_w = static_cast<float>(std::max(1, norm_bgr.cols));
+    std::vector<float> heights;
+    heights.reserve(lines.size());
+    for (const auto& l : lines) {
+        heights.push_back(ComputeBoxAabb(l.box).height());
+    }
+    std::nth_element(heights.begin(), heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 2), heights.end());
+    const float med_h = std::max(8.0f, heights[heights.size() / 2]);
+
+    std::vector<bool> consumed(lines.size(), false);
+    const auto seal_notes = IsolateRedSealBlocks(norm_bgr, lines, line_row_ids, consumed);
+    const std::string portrait_note = ExtractPortraitNote(lines, img_w, med_h, consumed);
+
+    std::vector<CardRow> rows;
+    size_t cur_rid = SIZE_MAX;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (consumed[i]) continue;
+        const BoxAabb ab = ComputeBoxAabb(lines[i].box);
+        if (rows.empty() || line_row_ids[i] != cur_rid) {
+            CardRow row;
+            row.top = ab.top;
+            row.bottom = ab.bottom;
+            row.cells.push_back({ab.left, ab.right, ab.top, ab.bottom, lines[i].text});
+            rows.push_back(std::move(row));
+            cur_rid = line_row_ids[i];
+        } else {
+            auto& row = rows.back();
+            row.top = std::min(row.top, ab.top);
+            row.bottom = std::max(row.bottom, ab.bottom);
+            row.cells.push_back({ab.left, ab.right, ab.top, ab.bottom, lines[i].text});
+        }
+    }
+
+    FoldBilingualSubLabels(rows, img_w, med_h);
+    InsertSealNotesByY(rows, seal_notes, med_h);
+    MergeCardRowTokens(rows);
+    JoinWrappedCjkContinuations(rows, img_w, med_h);
+
+    std::string out;
+    for (size_t r = 0; r < rows.size();) {
+        std::string paired_line;
+        size_t next_r = r + 1;
+        if (TryFormatStackedHeaderPair(rows, r, med_h, paired_line, next_r)) {
+            if (!out.empty()) out += "\n";
+            out += paired_line;
+            r = next_r;
+            continue;
+        }
+        if (!out.empty()) out += "\n";
+        for (size_t ci = 0; ci < rows[r].cells.size(); ++ci) {
+            if (ci > 0) out += "\t";
+            out += rows[r].cells[ci].text;
+        }
+        ++r;
+    }
+
+    if (!portrait_note.empty()) {
+        if (!out.empty()) out += "\n";
+        out += portrait_note;
+    }
+    return out;
+}
+
 } // namespace
 
 void PPOCRv6Engine::ApplyExtraOptions(const OcrBackendConfig& config) {
     auto_rotate_ = false;
+    card_mode_ = false;
+    explicit_limit_side_ = (config.limit_side_len > 0);
     if (config.limit_side_len > 0) {
         spec_.limit_side_len = config.limit_side_len;
         spec_.embedded_limit_side_len = config.limit_side_len;
@@ -1037,18 +1616,18 @@ void PPOCRv6Engine::ApplyExtraOptions(const OcrBackendConfig& config) {
             if (kv.first == "det_db_thresh") spec_.det_db_thresh = std::stof(kv.second);
             else if (kv.first == "det_box_thresh") spec_.det_box_thresh = std::stof(kv.second);
             else if (kv.first == "unclip_ratio") spec_.unclip_ratio = std::stof(kv.second);
-            else if (kv.first == "limit_side_len") parse_pos_int(spec_.limit_side_len, kv.second);
-            else if (kv.first == "embedded_limit_side_len") parse_pos_int(spec_.embedded_limit_side_len, kv.second);
-            else if (kv.first == "max_side_limit") parse_pos_int(spec_.max_side_limit, kv.second);
+            else if (kv.first == "limit_side_len") {
+                parse_pos_int(spec_.limit_side_len, kv.second);
+                explicit_limit_side_ = true;
+            } else if (kv.first == "embedded_limit_side_len") {
+                parse_pos_int(spec_.embedded_limit_side_len, kv.second);
+                explicit_limit_side_ = true;
+            } else if (kv.first == "max_side_limit") parse_pos_int(spec_.max_side_limit, kv.second);
             else if (kv.first == "rec_img_h") parse_pos_int(spec_.rec_img_h, kv.second);
             else if (kv.first == "cls_thresh") spec_.cls_thresh = std::stof(kv.second);
             else if (kv.first == "det_limit_type") spec_.det_limit_type = kv.second;
-            else if (kv.first == "auto_rotate") {
-                std::string low = kv.second;
-                std::transform(low.begin(), low.end(), low.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                auto_rotate_ = (low == "1" || low == "true" || low == "yes" || low == "on");
-            }
+            else if (kv.first == "auto_rotate") auto_rotate_ = ParseBoolOpt(kv.second);
+            else if (kv.first == "card") card_mode_ = ParseBoolOpt(kv.second);
         } catch (const std::exception& ex) {
             std::cerr << "[doctotext-enh] Warning: ignoring malformed --ocr-opt \""
                       << kv.first << "\"=\"" << kv.second << "\" (" << ex.what() << "); keeping default.\n";
@@ -1679,7 +2258,7 @@ bool PPOCRv6Engine::ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
         boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
                                    [](const OcrBox& b) { return b.points.size() < 4; }),
                     boxes.end());
-        box_row_ids = SortBoxesReadingOrder(boxes);
+        box_row_ids = SortBoxesReadingOrder(boxes, card_mode_);
         cached.assign(boxes.size(), PreDecodedBox{});
         return true;
     }
@@ -1713,11 +2292,12 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
         // median cell height <28px) before Det+Rec to preserve tight glyph spacing and small grid cells.
         std::vector<cv::Rect> pre_table_cells;
         bool has_pre_table_cells = false;
-        if (std::max(norm_bgr.cols, norm_bgr.rows) < 256) {
+        const int max_dim = std::max(norm_bgr.cols, norm_bgr.rows);
+        if (max_dim < 256) {
             cv::Mat upscaled;
             cv::resize(norm_bgr, upscaled, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
             norm_bgr = std::move(upscaled);
-        } else if (std::max(norm_bgr.cols, norm_bgr.rows) < 800) {
+        } else if (max_dim < 800) {
             pre_table_cells = DetectWiredTableCells(norm_bgr);
             has_pre_table_cells = true;
             if (pre_table_cells.size() >= 6) {
@@ -1738,7 +2318,10 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
             }
         }
 
-        const int limit_side = is_embedded ? spec_.embedded_limit_side_len : spec_.limit_side_len;
+        const int base_limit_side = is_embedded ? spec_.embedded_limit_side_len : spec_.limit_side_len;
+        const int limit_side = (card_mode_ && !explicit_limit_side_ && max_dim >= 1500)
+            ? std::max(base_limit_side, 1600)
+            : base_limit_side;
         std::vector<OcrBox> boxes = DetectTextBoxes(norm_bgr, limit_side, &result.det_ms);
         boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
                                    [](const OcrBox& b) { return b.points.size() < 4; }),
@@ -1748,7 +2331,7 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
         const bool transformed_orient =
             ApplyOrientationAndDeskew(norm_bgr, limit_side, boxes, result.det_ms, rec_probe_ms);
 
-        std::vector<size_t> box_row_ids = SortBoxesReadingOrder(boxes);
+        std::vector<size_t> box_row_ids = SortBoxesReadingOrder(boxes, card_mode_);
 
         if (boxes.empty()) {
             result.success = true;
@@ -1863,6 +2446,11 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
                 table_cells.empty() ? std::string() : FormatWiredTableOutput(table_cells, result.lines);
             if (!grid_text.empty()) {
                 result.full_text = grid_text;
+            } else if (card_mode_) {
+                const std::string card_text = FormatCardDisplayText(norm_bgr, result.lines, emitted_row_ids);
+                if (!card_text.empty()) {
+                    result.full_text = card_text;
+                }
             } else {
                 const std::string aligned_text = FormatTabularAlignedText(result.lines, emitted_row_ids);
                 if (!aligned_text.empty()) {

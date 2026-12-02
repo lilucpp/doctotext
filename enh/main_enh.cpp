@@ -148,6 +148,7 @@ void PrintHelp() {
     std::printf("  --ocr-limit-side=[N]\t\toverride detection max side resize limit.\n");
     std::printf("  --ocr-no-filter\t\tdisable icon/blank/aspect-ratio image filtering.\n");
     std::printf("  --ocr-auto-rotate\t\tenable 360-deg enhanced rotation detection (default: skew-only deskew).\n");
+    std::printf("  --ocr-card\t\t\tenable card/ID/ticket enhanced detection & layout formatting.\n");
     std::printf("  --ocr-tag\t\t\twrap recognized image text in [图片文字: ...] markers.\n");
     std::printf("  --ocr-opt=[KEY=VALUE]\t\tpass backend-specific option (e.g. det_db_thresh=0.25).\n");
     std::printf("\nGeneral Options:\n");
@@ -271,6 +272,10 @@ bool ParseArgs(int argc, char* argv[], EnhOptions& opts, int& exit_code) {
             opts.ocr_config.extra_opts["auto_rotate"] = "1";
         } else if (arg == "--no-ocr-auto-rotate") {
             opts.ocr_config.extra_opts["auto_rotate"] = "0";
+        } else if (arg == "--ocr-card") {
+            opts.ocr_config.extra_opts["card"] = "1";
+        } else if (arg == "--no-ocr-card") {
+            opts.ocr_config.extra_opts["card"] = "0";
         } else if (arg == "--ocr-tag") {
             opts.ocr_tag = true;
         } else if (arg == "--no-ocr-tag") {

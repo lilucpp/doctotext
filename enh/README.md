@@ -84,8 +84,9 @@ ctest --test-dir enh/build_test --output-on-failure
 | `--ocr-limit-side=[N]` | 按档位默认 | 覆盖检测阶段最大边缩放限制 |
 | `--ocr-no-filter` | 开启过滤 | 关闭装饰小图标 / 纯色图 / 长宽比过滤 |
 | `--ocr-auto-rotate` | 关闭 | 开启全 360° 增强旋转检测（竖框 90°/270° 先验 + Top-3 置信度门控 180° 纠偏） |
+| `--ocr-card` | 关闭 | 开启卡证/票据专项模式（高清大图>=1500px自适应放大检测、禁用双栏劈分阅读序、`[签章]`/`[照片区]` 隔离、双语副标折叠及上下键值配对显示） |
 | `--ocr-tag` | 关闭 | 用 `[图片文字: ...]` 标记包裹识别出的图片内容 |
-| `--ocr-opt=[KEY=VALUE]` | — | 透传后端微调参数（如 `det_db_thresh=0.25`、`unclip_ratio=1.6`、`auto_rotate=1`） |
+| `--ocr-opt=[KEY=VALUE]` | — | 透传后端微调参数（如 `det_db_thresh=0.25`、`unclip_ratio=1.6`、`auto_rotate=1`、`card=1`） |
 
 ---
 

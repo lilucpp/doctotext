@@ -55,6 +55,8 @@ private:
     std::mutex mutex_;
     bool initialized_ = false;
     bool auto_rotate_ = false;
+    bool card_mode_ = false;
+    bool explicit_limit_side_ = false;
 
     bool LoadDictionary(const std::string& dict_path, std::string* err);
     void ApplyExtraOptions(const OcrBackendConfig& config);

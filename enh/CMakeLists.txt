@@ -211,6 +211,13 @@ if(BUILD_ENH_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.png"
     )
     add_test(
+        NAME enh_cli_card_mode
+        COMMAND doctotext-enh
+            "--ocr-card"
+            "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.png"
+    )
+    add_test(
         NAME enh_cli_standalone_tiff
         COMMAND doctotext-enh
             "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
@@ -244,6 +251,7 @@ if(BUILD_ENH_TESTS)
     )
     set_tests_properties(enh_cli_scanned_pdf PROPERTIES PASS_REGULAR_EXPRESSION "Happy New Year")
     set_tests_properties(enh_cli_standalone_png PROPERTIES PASS_REGULAR_EXPRESSION "The quick brown fox")
+    set_tests_properties(enh_cli_card_mode PROPERTIES PASS_REGULAR_EXPRESSION "The quick brown fox")
     set_tests_properties(enh_cli_standalone_tiff PROPERTIES PASS_REGULAR_EXPRESSION "TIFF Sample")
     set_tests_properties(enh_cli_standalone_gif PROPERTIES PASS_REGULAR_EXPRESSION "GIF")
     set_tests_properties(enh_cli_embedded_docx PROPERTIES PASS_REGULAR_EXPRESSION "考虑io问题")

@@ -756,6 +756,160 @@ void TestRealPPOCRv6AndCApiIntegration() {
             EXPECT_TRUE(last_left != std::string::npos && first_right != std::string::npos);
             EXPECT_TRUE(last_left < first_right);
         }
+
+        // 7f. Micro-skew (~-1 deg) tilted card aligns horizontal rows without pixel warping
+        {
+            cv::Mat tilted_card(420, 860, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::putText(tilted_card, "FLIGHT", cv::Point(45, 95), cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "DATE", cv::Point(245, 95), cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "CLASS", cv::Point(445, 95), cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "SEAT", cv::Point(645, 95), cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "MU2379", cv::Point(45, 145), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "03DEC", cv::Point(245, 145), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "W", cv::Point(445, 145), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "12F", cv::Point(645, 145), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "PASSENGER NAME ALPHA BETA", cv::Point(45, 225), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "ORIGIN CAPITAL CITY", cv::Point(45, 285), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(tilted_card, "DESTINATION HARBOR CITY", cv::Point(45, 345), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+
+            cv::Mat rot_card;
+            const cv::Point2f rot_center(static_cast<float>(tilted_card.cols) * 0.5f,
+                                         static_cast<float>(tilted_card.rows) * 0.5f);
+            cv::Mat M = cv::getRotationMatrix2D(rot_center, 1.0, 1.0);
+            cv::warpAffine(tilted_card, rot_card, M, tilted_card.size(), cv::INTER_CUBIC, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255));
+            std::vector<uint8_t> card_png;
+            cv::imencode(".png", rot_card, card_png);
+            const OcrResult mres = engine->Recognize({card_png.data(), card_png.size(), "micro_skew_card.png", false});
+            EXPECT_TRUE(mres.success);
+            const size_t pos_flight = mres.full_text.find("FLIGHT");
+            const size_t pos_seat = mres.full_text.find("SEAT");
+            const size_t pos_val = mres.full_text.find("MU2379");
+            EXPECT_TRUE(pos_flight != std::string::npos && pos_seat != std::string::npos && pos_val != std::string::npos);
+            EXPECT_TRUE(pos_flight < pos_seat && pos_seat < pos_val);
+            const size_t nl_after_flight = mres.full_text.find('\n', pos_flight);
+            EXPECT_TRUE(nl_after_flight != std::string::npos && pos_seat < nl_after_flight);
+        }
+
+        // 7g. Sparse 2-column ticket does not emit spurious leading indentation spaces
+        {
+            cv::Mat ticket(380, 680, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::putText(ticket, "SITE", cv::Point(10, 35), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            const char* left_vals[] = {"CODE100", "2026-01-01", "NORTH", "PRICE 50", "USER ONE", "SERIAL 9001", "FOOTER NOTE"};
+            const char* right_vals[] = {"GATE A", "SEAT 05", "SOUTH", "", "CHECK 12", "EXPRESS", ""};
+            for (int r = 0; r < 7; ++r) {
+                const int y = 80 + r * 42;
+                cv::putText(ticket, left_vals[r], cv::Point(75, y), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                if (right_vals[r][0] != '\0') {
+                    cv::putText(ticket, right_vals[r], cv::Point(380, y), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                }
+            }
+            // Place "CLASS B" in the empty right slot of row 3 (y=206) without overlapping "SOUTH"
+            cv::putText(ticket, "CLASS B", cv::Point(390, 206), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            std::vector<uint8_t> tkt_png;
+            cv::imencode(".png", ticket, tkt_png);
+            const OcrResult tres = engine->Recognize({tkt_png.data(), tkt_png.size(), "sparse_ticket.png", false});
+            EXPECT_TRUE(tres.success);
+            EXPECT_TRUE(tres.full_text.find("CLASS B") != std::string::npos);
+            EXPECT_TRUE(tres.full_text.find("\n    CLASS B") == std::string::npos);
+        }
+
+        // 7h. Dedicated --ocr-card mode preserves horizontal key-value order and formats CJK cards cleanly
+        {
+            OcrBackendConfig card_cfg = cfg;
+            card_cfg.extra_opts["card"] = "1";
+            std::string card_err;
+            auto card_eng = OcrEngineFactory::CreateAndInitialize(card_cfg, &card_err);
+            EXPECT_TRUE(card_eng != nullptr);
+            if (card_eng) {
+                cv::Mat card_kv(440, 860, CV_8UC3, cv::Scalar(255, 255, 255));
+                cv::putText(card_kv, "PASSENGER CARD", cv::Point(250, 65), cv::FONT_HERSHEY_SIMPLEX, 0.9,
+                            cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                const int ys[] = {145, 215, 285, 355};
+                const char* lk[] = {"NAME", "ADDR", "CLASS", "FROM"};
+                const char* rk[] = {"ALEX", "WEST", "TYPE C1", "2026-01"};
+                for (int r = 0; r < 4; ++r) {
+                    cv::putText(card_kv, lk[r], cv::Point(50, ys[r]), cv::FONT_HERSHEY_SIMPLEX, 0.85, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    cv::putText(card_kv, rk[r], cv::Point(510, ys[r]), cv::FONT_HERSHEY_SIMPLEX, 0.85, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                }
+                std::vector<uint8_t> card_png;
+                cv::imencode(".png", card_kv, card_png);
+                const OcrResult cres = card_eng->Recognize({card_png.data(), card_png.size(), "card_kv.png", false});
+                EXPECT_TRUE(cres.success);
+                const size_t pos_title = cres.full_text.find("PASSENGER");
+                const size_t pos_class = cres.full_text.find("CLASS");
+                const size_t pos_c1 = cres.full_text.find("TYPE C1");
+                const size_t pos_from = cres.full_text.find("FROM");
+                EXPECT_TRUE(pos_title != std::string::npos && pos_class != std::string::npos &&
+                            pos_c1 != std::string::npos && pos_from != std::string::npos);
+                EXPECT_TRUE(pos_title < pos_class && pos_class < pos_c1 && pos_c1 < pos_from);
+
+                // Composite CJK snippet from chinese_doc.jpeg inside a red seal box next to field values
+                const cv::Mat cdoc = cv::imread(TestAsset("tests_img/chinese_doc.jpeg"));
+                EXPECT_TRUE(!cdoc.empty());
+                if (!cdoc.empty() && cdoc.cols >= 110 && cdoc.rows >= 50) {
+                    cv::Mat cjk_card(420, 760, CV_8UC3, cv::Scalar(255, 255, 255));
+                    cv::Mat label_roi = cdoc(cv::Rect(2, 2, 100, 22));
+                    cv::Mat label_big;
+                    cv::resize(label_roi, label_big, cv::Size(200, 44), 0, 0, cv::INTER_CUBIC);
+                    // Put CJK inside crimson red seal box on left next to right-side fields
+                    cv::rectangle(cjk_card, cv::Rect(30, 80, 230, 150), cv::Scalar(20, 20, 220), 4);
+                    label_big.copyTo(cjk_card(cv::Rect(45, 95, label_big.cols, label_big.rows)));
+                    label_big.copyTo(cjk_card(cv::Rect(45, 165, label_big.cols, label_big.rows)));
+                    cv::putText(cjk_card, "DATE 2026-01-01", cv::Point(330, 125), cv::FONT_HERSHEY_SIMPLEX, 0.75,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    cv::putText(cjk_card, "VALID 6Y", cv::Point(330, 195), cv::FONT_HERSHEY_SIMPLEX, 0.75,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    std::vector<uint8_t> cjk_png;
+                    cv::imencode(".png", cjk_card, cjk_png);
+                    const OcrResult rseal = card_eng->Recognize({cjk_png.data(), cjk_png.size(), "card_seal.png", false});
+                    EXPECT_TRUE(rseal.success);
+                    EXPECT_TRUE(rseal.full_text.find("[签章]") != std::string::npos);
+                    EXPECT_TRUE(rseal.full_text.find("DATE 2026-01-01") != std::string::npos);
+                    EXPECT_TRUE(rseal.full_text.find("VALID 6Y") != std::string::npos);
+
+                    // Bilingual sub-label folding + guard against double-folding already-parenthesized labels
+                    cv::Mat fold_card(320, 820, CV_8UC3, cv::Scalar(255, 255, 255));
+                    label_big.copyTo(fold_card(cv::Rect(40, 50, label_big.cols, label_big.rows)));
+                    cv::putText(fold_card, "Valid From", cv::Point(45, 122), cv::FONT_HERSHEY_SIMPLEX, 0.75,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    label_big.copyTo(fold_card(cv::Rect(410, 50, label_big.cols, label_big.rows)));
+                    cv::putText(fold_card, "(Issue)", cv::Point(618, 82), cv::FONT_HERSHEY_SIMPLEX, 0.75,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    cv::putText(fold_card, "issue", cv::Point(425, 122), cv::FONT_HERSHEY_SIMPLEX, 0.75,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    cv::putText(fold_card, "ID 123456", cv::Point(45, 225), cv::FONT_HERSHEY_SIMPLEX, 0.85,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    std::vector<uint8_t> fold_png;
+                    cv::imencode(".png", fold_card, fold_png);
+                    const OcrResult rfold = card_eng->Recognize({fold_png.data(), fold_png.size(), "card_fold.png", false});
+                    EXPECT_TRUE(rfold.success);
+                    EXPECT_TRUE(rfold.full_text.find("(Valid From)") != std::string::npos);
+                    EXPECT_TRUE(rfold.full_text.find("(Issue)(") == std::string::npos);
+
+                    // Stacked bilingual header-above-value grid pairing
+                    cv::Mat pair_card(280, 860, CV_8UC3, cv::Scalar(255, 255, 255));
+                    cv::Mat hdr_cjk;
+                    cv::resize(label_roi, hdr_cjk, cv::Size(140, 26), 0, 0, cv::INTER_CUBIC);
+                    hdr_cjk.copyTo(pair_card(cv::Rect(40, 62, hdr_cjk.cols, hdr_cjk.rows)));
+                    cv::putText(pair_card, "FLIGHT", cv::Point(186, 85), cv::FONT_HERSHEY_SIMPLEX, 0.85,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    hdr_cjk.copyTo(pair_card(cv::Rect(450, 62, hdr_cjk.cols, hdr_cjk.rows)));
+                    cv::putText(pair_card, "DATE", cv::Point(596, 85), cv::FONT_HERSHEY_SIMPLEX, 0.85,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    cv::putText(pair_card, "MU2379", cv::Point(55, 130), cv::FONT_HERSHEY_SIMPLEX, 0.85,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    cv::putText(pair_card, "03DEC", cv::Point(465, 130), cv::FONT_HERSHEY_SIMPLEX, 0.85,
+                                cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                    std::vector<uint8_t> pair_png;
+                    cv::imencode(".png", pair_card, pair_png);
+                    const OcrResult rpair = card_eng->Recognize({pair_png.data(), pair_png.size(), "card_pair.png", false});
+                    EXPECT_TRUE(rpair.success);
+                    EXPECT_TRUE(rpair.full_text.find("FLIGHT: MU2379") != std::string::npos);
+                    EXPECT_TRUE(rpair.full_text.find("DATE: 03DEC") != std::string::npos);
+                    EXPECT_TRUE(rpair.full_text.find(" | ") != std::string::npos);
+                }
+            }
+        }
     }
 
     // 8. Unload rejects multi-frame GIF cleanly & re-initialize clamps invalid rec_img_h
