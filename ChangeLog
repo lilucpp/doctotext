@@ -1,3 +1,9 @@
+Version 5.1.7:
+	* DocToText-Enhanced (doctotext-enh): introduce standalone CLI and built-in PP-OCRv6 (ONNX Runtime + OpenCV + stb_image) OCR engine with zero external OCR dependency and embedded tiny model bundle.
+	* OCR layout & orientation: support EXIF orientation handling, 360-deg enhanced rotation detection (--ocr-auto-rotate) with 180-deg confidence retry, wired/borderless table reconstruction, multi-column XY-Cut reading order, and micro-skew compensation.
+	* Card & ticket mode (--ocr-card): add dedicated card/ID/ticket mode isolating red stamps ([签章]) and portrait cues ([照片区]), folding bilingual sub-labels, and pairing stacked header-value slots.
+	* Packaging & CI: add multi-platform build and release workflows for Linux (x86_64/arm64) and Windows (x64).
+
 Version 5.1.6:
 	* C/C++ API & CLI: decouple document image OCR control (`parse_document_images`, default off) from `image_parser_callback` via `doctotext_extractor_params_set_parse_document_images()`, `PlainTextExtractor::setParseDocumentImages()`, and `--parse-doc-images` / `--no-parse-doc-images`, while keeping standalone `PARSER_IMAGE` governed solely by the callback and `parse_embedded_files` enabled by default.
 	* Archive & image handling: clarify archive sniffing-only scope (`DOCTOTEXT_PARSER_ARCHIVE`) and user-implemented image callbacks in docs/headers, update `PARSER_ARCHIVE` diagnostics, handle `PARSER_ARCHIVE` explicitly in `extractMetadata()`, and skip fallback re-probing for `PARSER_ARCHIVE` and `PARSER_IMAGE`.
