@@ -29,6 +29,10 @@ namespace ocr {
 
 namespace {
 
+bool IsJpegHeader(const uint8_t* buf, size_t size) {
+    return buf && size >= 3 && buf[0] == 0xFF && buf[1] == 0xD8 && buf[2] == 0xFF;
+}
+
 bool IsTiffHeader(const uint8_t* buf, size_t size) {
     if (!buf || size < 4) return false;
     return (buf[0] == 'I' && buf[1] == 'I' && buf[2] == 0x2A && buf[3] == 0x00) ||
@@ -138,6 +142,7 @@ struct BoxEntry {
     float right = 0.0f;
     float top = 0.0f;
     float bottom = 0.0f;
+    float line_h = 0.0f;
 };
 
 std::vector<std::vector<BoxEntry>> ClusterEntriesIntoRows(std::vector<BoxEntry> entries) {
@@ -152,10 +157,14 @@ std::vector<std::vector<BoxEntry>> ClusterEntriesIntoRows(std::vector<BoxEntry> 
             rows.push_back({entry});
             continue;
         }
+        constexpr float kMinRowVerticalOverlapRatio = 0.45f;
+        constexpr float kMaxRowHorizontalOverlapRatio = 0.30f;
         const auto& anchor = rows.back().front();
         const float overlap = std::min(anchor.bottom, entry.bottom) - std::max(anchor.top, entry.top);
         const float min_h = std::max(1.0f, std::min(anchor.bottom - anchor.top, entry.bottom - entry.top));
-        if (overlap >= 0.45f * min_h) {
+        const float x_overlap = std::min(anchor.right, entry.right) - std::max(anchor.left, entry.left);
+        const float min_w = std::max(1.0f, std::min(anchor.right - anchor.left, entry.right - entry.left));
+        if (x_overlap <= kMaxRowHorizontalOverlapRatio * min_w && overlap >= kMinRowVerticalOverlapRatio * min_h) {
             rows.back().push_back(entry);
         } else {
             rows.push_back({entry});
@@ -169,7 +178,8 @@ float ComputeMedianHeight(const std::vector<BoxEntry>& entries) {
     std::vector<float> heights;
     heights.reserve(entries.size());
     for (const auto& e : entries) {
-        heights.push_back(std::max(1.0f, e.bottom - e.top));
+        const float h = (e.line_h > 0.0f) ? e.line_h : (e.bottom - e.top);
+        heights.push_back(std::max(1.0f, h));
     }
     const auto mid = static_cast<std::ptrdiff_t>(heights.size() / 2);
     std::nth_element(heights.begin(), heights.begin() + mid, heights.end());
@@ -265,6 +275,24 @@ std::vector<std::vector<BoxEntry>> TryCleanXSplit(std::vector<BoxEntry> entries,
     }
     if (ValidateColumnSplit(cols, median_h, reg_w)) {
         return cols;
+    }
+    // If 1-2 stray margin/background fragments create extra splits alongside >=2 major columns,
+    // fold tiny fragments (<3 rows, <=2 boxes) into their adjacent major column and re-validate.
+    if (cols.size() >= 3 && cols.size() <= 4) {
+        std::vector<std::vector<BoxEntry>> merged;
+        for (size_t ci = 0; ci < cols.size(); ++ci) {
+            const bool is_tiny = (cols[ci].size() <= 2 && ClusterEntriesIntoRows(cols[ci]).size() < 3);
+            if (is_tiny && !merged.empty()) {
+                merged.back().insert(merged.back().end(), cols[ci].begin(), cols[ci].end());
+            } else if (is_tiny && merged.empty() && ci + 1 < cols.size()) {
+                cols[ci + 1].insert(cols[ci + 1].end(), cols[ci].begin(), cols[ci].end());
+            } else {
+                merged.push_back(std::move(cols[ci]));
+            }
+        }
+        if (merged.size() >= 2 && ValidateColumnSplit(merged, median_h, reg_w)) {
+            return merged;
+        }
     }
     return {};
 }
@@ -453,7 +481,14 @@ std::vector<size_t> SortBoxesReadingOrder(std::vector<OcrBox>& boxes) {
     for (size_t i = 0; i < boxes.size(); ++i) {
         if (boxes[i].points.size() < 4) continue;
         const BoxAabb aabb = ComputeBoxAabb(boxes[i]);
-        entries.push_back({i, aabb.left, aabb.right, aabb.top, aabb.bottom});
+        // DetectTextBoxes stores points in Z-order: [0]=TL, [1]=TR, [2]=BL, [3]=BR.
+        const float h_left = std::hypot(boxes[i].points[2].x - boxes[i].points[0].x,
+                                        boxes[i].points[2].y - boxes[i].points[0].y);
+        const float h_right = std::hypot(boxes[i].points[3].x - boxes[i].points[1].x,
+                                         boxes[i].points[3].y - boxes[i].points[1].y);
+        const float oriented_h = std::max(1.0f, 0.5f * (h_left + h_right));
+        const float true_h = std::min(aabb.bottom - aabb.top, oriented_h);
+        entries.push_back({i, aabb.left, aabb.right, aabb.top, aabb.bottom, true_h});
     }
 
     std::vector<BoxEntry> ordered;
@@ -656,20 +691,35 @@ std::vector<cv::Rect> DetectWiredTableCells(const cv::Mat& bgr) {
         candidates.push_back(r);
     }
 
-    // Drop outer container frames enclosing >= 2 smaller leaf cells so outer borders cannot merge table rows.
+    // Drop outer container frames enclosing >= 2 smaller leaf cells, and huge non-cell canvas panels
+    // (e.g. a screenshot photo box) when normal smaller table cells coexist.
+    constexpr double kHugePanelMinHeightRatio = 0.55;
+    constexpr double kHugePanelMinWidthRatio = 0.50;
+    constexpr double kSmallCellAreaDivisor = 8.0;
+    constexpr int kMinSmallCellsForHugePanelDrop = 4;
     cells.reserve(candidates.size());
     for (size_t i = 0; i < candidates.size(); ++i) {
         int children = 0;
+        int much_smaller_cells = 0;
         const double parent_area = static_cast<double>(candidates[i].area());
+        const bool is_huge_panel =
+            (candidates[i].height > bgr.rows * kHugePanelMinHeightRatio) ||
+            (candidates[i].width > bgr.cols * kHugePanelMinWidthRatio);
         for (size_t j = 0; j < candidates.size(); ++j) {
             if (i == j) continue;
             const double child_area = static_cast<double>(candidates[j].area());
             if (child_area < 0.7 * parent_area &&
                 static_cast<double>((candidates[i] & candidates[j]).area()) >= 0.9 * child_area) {
-                if (++children >= 2) break;
+                ++children;
+            }
+            if (is_huge_panel && child_area * kSmallCellAreaDivisor < parent_area) {
+                ++much_smaller_cells;
+            }
+            if (children >= 2 || (is_huge_panel && much_smaller_cells >= kMinSmallCellsForHugePanelDrop)) {
+                break;
             }
         }
-        if (children < 2) {
+        if (children < 2 && !(is_huge_panel && much_smaller_cells >= kMinSmallCellsForHugePanelDrop)) {
             cells.push_back(candidates[i]);
         }
     }
@@ -700,17 +750,26 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
         }
         cx /= static_cast<float>(pts.size());
         cy /= static_cast<float>(pts.size());
+        constexpr float kMinCellLineCoverageRatio = 0.55f;
         const cv::Point2i cpt(static_cast<int>(std::round(cx)), static_cast<int>(std::round(cy)));
+        const BoxAabb lb = ComputeBoxAabb(lines[li].box);
+        const float line_area = std::max(1.0f, lb.width()) * std::max(1.0f, lb.height());
 
         int best_ci = -1;
         int best_area = INT_MAX;
         for (size_t ci = 0; ci < boxes.size(); ++ci) {
-            if (boxes[ci].rect.contains(cpt)) {
-                const int area = boxes[ci].rect.area();
-                if (area < best_area) {
-                    best_area = area;
-                    best_ci = static_cast<int>(ci);
-                }
+            const cv::Rect& cell_rect = boxes[ci].rect;
+            if (!cell_rect.contains(cpt)) continue;
+            const float ix0 = std::max(lb.left, static_cast<float>(cell_rect.x));
+            const float iy0 = std::max(lb.top, static_cast<float>(cell_rect.y));
+            const float ix1 = std::min(lb.right, static_cast<float>(cell_rect.x + cell_rect.width));
+            const float iy1 = std::min(lb.bottom, static_cast<float>(cell_rect.y + cell_rect.height));
+            const float inter_area = std::max(0.0f, ix1 - ix0) * std::max(0.0f, iy1 - iy0);
+            if (inter_area < kMinCellLineCoverageRatio * line_area) continue;
+            const int area = cell_rect.area();
+            if (area < best_area) {
+                best_area = area;
+                best_ci = static_cast<int>(ci);
             }
         }
         if (best_ci >= 0) {
@@ -786,6 +845,7 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
 
     struct OutputBlock {
         float y = 0.0f;
+        float sub_y = 0.0f;
         std::string text;
     };
     std::vector<OutputBlock> blocks;
@@ -817,12 +877,42 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
         }
     }
 
-    // Group any non-table lines (e.g. titles/captions outside table borders) into visual rows
+    // Group any non-table lines (e.g. titles/captions/side panels outside table borders) into visual rows
     if (!orphan_indices.empty()) {
+        int table_min_x = INT_MAX;
+        int table_max_x = INT_MIN;
+        int table_min_y = INT_MAX;
+        int table_max_y = INT_MIN;
+        for (const CellBox* c : active) {
+            table_min_x = std::min(table_min_x, c->rect.x);
+            table_max_x = std::max(table_max_x, c->rect.x + c->rect.width);
+            table_min_y = std::min(table_min_y, c->rect.y);
+            table_max_y = std::max(table_max_y, c->rect.y + c->rect.height);
+        }
+
         const auto orphan_rows = cluster_lines_into_rows(orphan_indices, 12.0f);
         for (const auto& orow : orphan_rows) {
+            const BoxAabb first_ab = ComputeBoxAabb(lines[orow.front()].box);
+            float orow_min_x = first_ab.left;
+            float orow_max_x = first_ab.right;
+            for (size_t k = 1; k < orow.size(); ++k) {
+                const BoxAabb ab = ComputeBoxAabb(lines[orow[k]].box);
+                orow_min_x = std::min(orow_min_x, ab.left);
+                orow_max_x = std::max(orow_max_x, ab.right);
+            }
             OutputBlock blk;
-            blk.y = line_y(orow.front());
+            const float ry = line_y(orow.front());
+            const bool overlaps_table_y =
+                (ry >= static_cast<float>(table_min_y) - 20.0f && ry <= static_cast<float>(table_max_y) + 20.0f);
+            if (overlaps_table_y && orow_max_x <= static_cast<float>(table_min_x) - 20.0f) {
+                blk.y = static_cast<float>(table_min_y) - 1.0f;
+                blk.sub_y = ry;
+            } else if (overlaps_table_y && orow_min_x >= static_cast<float>(table_max_x) + 20.0f) {
+                blk.y = static_cast<float>(table_max_y) + 1.0f;
+                blk.sub_y = ry;
+            } else {
+                blk.y = ry;
+            }
             for (size_t idx : orow) {
                 if (!blk.text.empty()) blk.text += " ";
                 blk.text += lines[idx].text;
@@ -832,7 +922,8 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
             }
         }
         std::stable_sort(blocks.begin(), blocks.end(), [](const OutputBlock& a, const OutputBlock& b) {
-            return a.y < b.y;
+            if (a.y != b.y) return a.y < b.y;
+            return a.sub_y < b.sub_y;
         });
     }
 
@@ -1704,13 +1795,29 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
         for (size_t bi = 0; bi < boxes.size(); ++bi) {
             std::string text;
             float conf = 0.0f;
+            const bool is_last_uncached = (bi == last_uncached_bi);
             if (bi < cached.size() && cached[bi].valid) {
                 text = std::move(cached[bi].text);
                 conf = cached[bi].conf;
-            } else {
-                const bool is_last_uncached = (bi == last_uncached_bi);
-                if (!RecognizeSingleBox(norm_bgr, boxes[bi], false, is_last_uncached, &text, &conf)) {
-                    continue;
+            } else if (!RecognizeSingleBox(norm_bgr, boxes[bi], false, is_last_uncached, &text, &conf)) {
+                continue;
+            }
+
+            constexpr float kAutoRotateBoxRetryThresh = 0.72f;
+            constexpr float kVerticalBoxRetryThresh = 0.65f;
+            constexpr float kMinRetryConfMargin = 0.08f;
+            const BoxAabb cur_aabb = ComputeBoxAabb(boxes[bi]);
+            const bool is_vertical_box = cur_aabb.height() > cur_aabb.width() * 1.5f;
+            const float retry_thresh =
+                auto_rotate_ ? kAutoRotateBoxRetryThresh : (is_vertical_box ? kVerticalBoxRetryThresh : -1.0f);
+            if (!cls_helper_ && conf < retry_thresh) {
+                const bool release_retry_arena = (last_uncached_bi == SIZE_MAX || bi >= last_uncached_bi);
+                std::string alt_text;
+                float alt_conf = 0.0f;
+                if (RecognizeSingleBox(norm_bgr, boxes[bi], true, release_retry_arena, &alt_text, &alt_conf) &&
+                    !alt_text.empty() && alt_conf > conf + kMinRetryConfMargin) {
+                    text = std::move(alt_text);
+                    conf = alt_conf;
                 }
             }
             if (text.empty()) continue;
@@ -1882,7 +1989,12 @@ OcrResult PPOCRv6Engine::Recognize(const OcrImageInput& input) {
         return merged;
     }
 
-    const cv::Mat raw_img = cv::imdecode(buf_view, cv::IMREAD_UNCHANGED);
+    // Decode JPEG with IMREAD_COLOR so OpenCV honors EXIF orientation tags; preserve IMREAD_UNCHANGED
+    // for PNG/WebP/TIFF so alpha-transparent backgrounds still composite cleanly over white.
+    const int decode_flags = IsJpegHeader(input.encoded_bytes, input.encoded_size)
+        ? cv::IMREAD_COLOR
+        : cv::IMREAD_UNCHANGED;
+    const cv::Mat raw_img = cv::imdecode(buf_view, decode_flags);
     if (raw_img.empty()) {
         result.error_message = "Failed to decode image buffer";
         return result;

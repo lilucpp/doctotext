@@ -16,7 +16,7 @@ struct OcrPoint {
 };
 
 struct OcrBox {
-    std::vector<OcrPoint> points; // 4 corners: TL, TR, BR, BL
+    std::vector<OcrPoint> points; // 4 corners in Z-order: TL, TR, BL, BR
     float score = 0.0f;
 };
 

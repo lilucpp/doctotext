@@ -637,6 +637,124 @@ void TestRealPPOCRv6AndCApiIntegration() {
                 EXPECT_TRUE(rres.success);
                 EXPECT_TRUE(rres.full_text.find("新鲜甘草") != std::string::npos);
             }
+            // Per-box low-confidence 180-deg retry for mixed-orientation boxes
+            cv::Mat mixed_180(280, 520, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::putText(mixed_180, "TOP HEADER", cv::Point(40, 55), cv::FONT_HERSHEY_SIMPLEX, 0.9,
+                        cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::Mat mid_box(64, 340, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::putText(mid_box, "UPSIDE LINE", cv::Point(30, 44), cv::FONT_HERSHEY_SIMPLEX, 0.9,
+                        cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::rotate(mid_box, mid_box, cv::ROTATE_180);
+            mid_box.copyTo(mixed_180(cv::Rect(40, 95, mid_box.cols, mid_box.rows)));
+            cv::putText(mixed_180, "BOTTOM FOOTER", cv::Point(40, 225), cv::FONT_HERSHEY_SIMPLEX, 0.9,
+                        cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            std::vector<uint8_t> mixed_png;
+            cv::imencode(".png", mixed_180, mixed_png);
+            const OcrResult mres = rot_eng->Recognize({mixed_png.data(), mixed_png.size(), "mixed180.png", false});
+            EXPECT_TRUE(mres.success);
+            EXPECT_TRUE(mres.full_text.find("TOP HEADER") != std::string::npos);
+            EXPECT_TRUE(mres.full_text.find("UPSIDE LINE") != std::string::npos);
+            EXPECT_TRUE(mres.full_text.find("BOTTOM FOOTER") != std::string::npos);
+        }
+
+        // 7c. JPEG EXIF orientation (Orientation=3 / 180 deg) decoded upright by default
+        {
+            cv::Mat exif_src(140, 420, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::putText(exif_src, "EXIF ORIENT OK", cv::Point(35, 85), cv::FONT_HERSHEY_SIMPLEX, 1.0,
+                        cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::Mat exif_180;
+            cv::rotate(exif_src, exif_180, cv::ROTATE_180);
+            std::vector<uint8_t> jpg_raw;
+            cv::imencode(".jpg", exif_180, jpg_raw);
+            if (jpg_raw.size() >= 2 && jpg_raw[0] == 0xFF && jpg_raw[1] == 0xD8) {
+                // Minimal TIFF big-endian APP1 header with 1 IFD0 entry: Orientation (0x0112) = 3 (180 deg)
+                const std::vector<uint8_t> app1_exif = {
+                    0xFF, 0xE1, 0x00, 0x22, 'E', 'x', 'i', 'f', 0x00, 0x00,
+                    'M',  'M',  0x00, 0x2A, 0x00, 0x00, 0x00, 0x08,
+                    0x00, 0x01, 0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01,
+                    0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+                };
+                std::vector<uint8_t> jpg_exif;
+                jpg_exif.reserve(jpg_raw.size() + app1_exif.size());
+                jpg_exif.push_back(0xFF);
+                jpg_exif.push_back(0xD8);
+                jpg_exif.insert(jpg_exif.end(), app1_exif.begin(), app1_exif.end());
+                jpg_exif.insert(jpg_exif.end(), jpg_raw.begin() + 2, jpg_raw.end());
+                const OcrResult eres = engine->Recognize({jpg_exif.data(), jpg_exif.size(), "exif_rot3.jpg", false});
+                EXPECT_TRUE(eres.success);
+                EXPECT_TRUE(eres.full_text.find("EXIF") != std::string::npos);
+                EXPECT_TRUE(eres.full_text.find("ORIENT") != std::string::npos);
+            }
+        }
+
+        // 7d. Side panel next to wired table keeps panel intact and drops huge outer frame
+        {
+            cv::Mat side_tbl(420, 860, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::rectangle(side_tbl, cv::Rect(30, 30, 380, 350), cv::Scalar(40, 40, 40), 2);
+            cv::putText(side_tbl, "Side Alpha", cv::Point(55, 110), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(side_tbl, "Side Beta", cv::Point(55, 175), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(side_tbl, "Side Gamma", cv::Point(55, 240), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+
+            const int tx = 450, ty = 60, cw = 120, rh = 80;
+            for (int r = 0; r <= 3; ++r) {
+                cv::line(side_tbl, cv::Point(tx, ty + r * rh), cv::Point(tx + 3 * cw, ty + r * rh), cv::Scalar(0, 0, 0), 2);
+            }
+            for (int c = 0; c <= 3; ++c) {
+                cv::line(side_tbl, cv::Point(tx + c * cw, ty), cv::Point(tx + c * cw, ty + 3 * rh), cv::Scalar(0, 0, 0), 2);
+            }
+            const char* grid_vals[3][3] = {
+                {"ColA", "ColB", "ColC"},
+                {"10", "20", "30"},
+                {"40", "50", "60"}
+            };
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 3; ++c) {
+                    cv::putText(side_tbl, grid_vals[r][c], cv::Point(tx + c * cw + 15, ty + r * rh + 48),
+                                cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                }
+            }
+            std::vector<uint8_t> side_png;
+            cv::imencode(".png", side_tbl, side_png);
+            const OcrResult sres = engine->Recognize({side_png.data(), side_png.size(), "side_tbl.png", false});
+            EXPECT_TRUE(sres.success);
+            const size_t pos_a = sres.full_text.find("Side Alpha");
+            const size_t pos_b = sres.full_text.find("Side Beta");
+            const size_t pos_g = sres.full_text.find("Side Gamma");
+            const size_t pos_t = sres.full_text.find("ColA\tColB\tColC");
+            EXPECT_TRUE(pos_a != std::string::npos && pos_b != std::string::npos &&
+                        pos_g != std::string::npos && pos_t != std::string::npos);
+            EXPECT_TRUE(pos_a < pos_b && pos_b < pos_g && pos_g < pos_t);
+            EXPECT_TRUE(sres.full_text.find("10\t20\t30") != std::string::npos);
+        }
+
+        // 7e. Two-column layout with small margin outlier + noise boxes preserves clean column order
+        {
+            cv::Mat two_col(380, 860, CV_8UC3, cv::Scalar(255, 255, 255));
+            const char* llines[] = {
+                "Left paragraph one", "Left paragraph two", "Left paragraph three", "Left paragraph four"
+            };
+            const char* rlines[] = {
+                "Right paragraph one", "Right paragraph two", "Right paragraph three", "Right paragraph four"
+            };
+            for (int i = 0; i < 4; ++i) {
+                const int base_y = 55 + i * 70;
+                cv::putText(two_col, llines[i], cv::Point(30, base_y), cv::FONT_HERSHEY_SIMPLEX, 0.65,
+                            cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                cv::putText(two_col, rlines[i], cv::Point(410, base_y), cv::FONT_HERSHEY_SIMPLEX, 0.65,
+                            cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                // Small decorative boxes between lines + outer margin marker on the far right
+                cv::rectangle(two_col, cv::Rect(120, base_y + 12, 32, 14), cv::Scalar(160, 160, 160), 1);
+            }
+            cv::putText(two_col, "99", cv::Point(780, 125), cv::FONT_HERSHEY_SIMPLEX, 0.65,
+                        cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            std::vector<uint8_t> two_png;
+            cv::imencode(".png", two_col, two_png);
+            const OcrResult tcres = engine->Recognize({two_png.data(), two_png.size(), "two_col_margin.png", false});
+            EXPECT_TRUE(tcres.success);
+            const size_t last_left = tcres.full_text.find("Left paragraph four");
+            const size_t first_right = tcres.full_text.find("Right paragraph one");
+            EXPECT_TRUE(last_left != std::string::npos && first_right != std::string::npos);
+            EXPECT_TRUE(last_left < first_right);
         }
     }
 
