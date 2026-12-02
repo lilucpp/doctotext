@@ -8,7 +8,7 @@
 namespace doctotext_enh {
 namespace ocr {
 
-ImageFilter::ImageFilter(FilterOptions options) : options_(options) {}
+ImageFilter::ImageFilter(const FilterOptions& options) : options_(options) {}
 
 FilterDecision ImageFilter::CheckDimensions(int width, int height) const {
     if (width <= 0 || height <= 0) {
@@ -86,12 +86,9 @@ size_t ImageFilter::CountEffectiveChars(const std::string& text) {
         } else if (seq_len == 3 && i + 2 < text.size()) {
             const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
             const unsigned char c2 = static_cast<unsigned char>(text[i + 2]);
-            bool is_cjk_punct = false;
-            if (c == 0xEF && c1 == 0xBC && c2 >= 0x81 && c2 <= 0x9F) {
-                is_cjk_punct = true;
-            } else if (c == 0xE3 && c1 == 0x80 && c2 >= 0x81 && c2 <= 0x8F) {
-                is_cjk_punct = true;
-            }
+            const bool is_cjk_punct =
+                (c == 0xEF && c1 == 0xBC && c2 >= 0x81 && c2 <= 0x9F) ||
+                (c == 0xE3 && c1 == 0x80 && c2 >= 0x81 && c2 <= 0x8F);
             if (!is_cjk_punct) {
                 ++count;
             }
@@ -181,17 +178,32 @@ ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t byt
 
     // PNG: 89 50 4E 47 0D 0A 1A 0A -> IHDR width/height at offsets 16..23
     if (bytes >= 24 && buf[0] == 0x89 && buf[1] == 'P' && buf[2] == 'N' && buf[3] == 'G') {
-        dim.width = (buf[16] << 24) | (buf[17] << 16) | (buf[18] << 8) | buf[19];
-        dim.height = (buf[20] << 24) | (buf[21] << 16) | (buf[22] << 8) | buf[23];
+        const uint32_t w_u = (static_cast<uint32_t>(buf[16]) << 24U) |
+                             (static_cast<uint32_t>(buf[17]) << 16U) |
+                             (static_cast<uint32_t>(buf[18]) << 8U) |
+                             static_cast<uint32_t>(buf[19]);
+        const uint32_t h_u = (static_cast<uint32_t>(buf[20]) << 24U) |
+                             (static_cast<uint32_t>(buf[21]) << 16U) |
+                             (static_cast<uint32_t>(buf[22]) << 8U) |
+                             static_cast<uint32_t>(buf[23]);
+        dim.width = (w_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(w_u) : 0;
+        dim.height = (h_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(h_u) : 0;
         dim.valid = (dim.width > 0 && dim.height > 0);
         return dim;
     }
 
     // BMP: 'BM'
     if (bytes >= 26 && buf[0] == 'B' && buf[1] == 'M') {
-        dim.width = buf[18] | (buf[19] << 8) | (buf[20] << 16) | (buf[21] << 24);
-        const int32_t raw_h = static_cast<int32_t>(
-            buf[22] | (buf[23] << 8) | (buf[24] << 16) | (buf[25] << 24));
+        const uint32_t w_u = static_cast<uint32_t>(buf[18]) |
+                             (static_cast<uint32_t>(buf[19]) << 8U) |
+                             (static_cast<uint32_t>(buf[20]) << 16U) |
+                             (static_cast<uint32_t>(buf[21]) << 24U);
+        const uint32_t h_raw_u = static_cast<uint32_t>(buf[22]) |
+                                 (static_cast<uint32_t>(buf[23]) << 8U) |
+                                 (static_cast<uint32_t>(buf[24]) << 16U) |
+                                 (static_cast<uint32_t>(buf[25]) << 24U);
+        dim.width = (w_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(w_u) : 0;
+        const int32_t raw_h = static_cast<int32_t>(h_raw_u);
         dim.height = (raw_h == INT32_MIN) ? 0 : std::abs(raw_h);
         dim.valid = (dim.width > 0 && dim.height > 0);
         return dim;

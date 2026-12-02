@@ -8,9 +8,11 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <numeric>
 #include <sstream>
+#include <stdexcept>
 #include <unordered_set>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -106,8 +108,9 @@ std::vector<cv::Mat> DecodeGifKeyframesWithStb(const uint8_t* buf, size_t size) 
 
     cv::Mat prev_thumb;
     int last_sampled_idx = -1;
+    stbi_uc* const raw_pixels = pixels.get();
     for (int f = 0; f < frames && keyframes.size() < kMaxGifKeyframes; f += stride) {
-        cv::Mat rgba(h, w, CV_8UC4, const_cast<stbi_uc*>(pixels.get() + static_cast<size_t>(f) * frame_bytes));
+        cv::Mat rgba(h, w, CV_8UC4, raw_pixels + static_cast<size_t>(f) * frame_bytes);
         cv::Mat bgra;
         cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
         cv::Mat thumb = make_thumb(bgra);
@@ -118,7 +121,7 @@ std::vector<cv::Mat> DecodeGifKeyframesWithStb(const uint8_t* buf, size_t size) 
         }
     }
     if (stride > 1 && last_sampled_idx < frames - 1 && keyframes.size() < kMaxGifKeyframes) {
-        cv::Mat rgba(h, w, CV_8UC4, const_cast<stbi_uc*>(pixels.get() + static_cast<size_t>(frames - 1) * frame_bytes));
+        cv::Mat rgba(h, w, CV_8UC4, raw_pixels + static_cast<size_t>(frames - 1) * frame_bytes);
         cv::Mat bgra;
         cv::cvtColor(rgba, bgra, cv::COLOR_RGBA2BGRA);
         cv::Mat thumb = make_thumb(bgra);
@@ -168,8 +171,48 @@ float ComputeMedianHeight(const std::vector<BoxEntry>& entries) {
     for (const auto& e : entries) {
         heights.push_back(std::max(1.0f, e.bottom - e.top));
     }
-    std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+    const auto mid = static_cast<std::ptrdiff_t>(heights.size() / 2);
+    std::nth_element(heights.begin(), heights.begin() + mid, heights.end());
     return heights[heights.size() / 2];
+}
+
+struct BoxAabb {
+    float left = 0.0f;
+    float right = 0.0f;
+    float top = 0.0f;
+    float bottom = 0.0f;
+    float width() const { return std::max(0.0f, right - left); }
+    float height() const { return std::max(1.0f, bottom - top); }
+};
+
+BoxAabb ComputeBoxAabb(const OcrBox& b) {
+    BoxAabb aabb;
+    if (b.points.empty()) return aabb;
+    aabb.left = b.points[0].x;
+    aabb.right = aabb.left;
+    aabb.top = b.points[0].y;
+    aabb.bottom = aabb.top;
+    for (const auto& pt : b.points) {
+        aabb.left = std::min(aabb.left, pt.x);
+        aabb.right = std::max(aabb.right, pt.x);
+        aabb.top = std::min(aabb.top, pt.y);
+        aabb.bottom = std::max(aabb.bottom, pt.y);
+    }
+    return aabb;
+}
+
+std::vector<size_t> TopLongestBoxIndices(const std::vector<OcrBox>& boxes, size_t max_k) {
+    std::vector<size_t> by_len(boxes.size());
+    std::iota(by_len.begin(), by_len.end(), 0);
+    std::sort(by_len.begin(), by_len.end(), [&](size_t a, size_t b) {
+        const BoxAabb ba = ComputeBoxAabb(boxes[a]);
+        const BoxAabb bb = ComputeBoxAabb(boxes[b]);
+        return std::max(ba.width(), ba.height()) > std::max(bb.width(), bb.height());
+    });
+    if (by_len.size() > max_k) {
+        by_len.resize(max_k);
+    }
+    return by_len;
 }
 
 bool ValidateColumnSplit(const std::vector<std::vector<BoxEntry>>& cols, float median_h, float reg_w) {
@@ -192,7 +235,8 @@ bool ValidateColumnSplit(const std::vector<std::vector<BoxEntry>>& cols, float m
             col_max_x = std::max(col_max_x, e.right);
             widths.push_back(e.right - e.left);
         }
-        std::nth_element(widths.begin(), widths.begin() + widths.size() / 2, widths.end());
+        const auto w_mid = static_cast<std::ptrdiff_t>(widths.size() / 2);
+        std::nth_element(widths.begin(), widths.begin() + w_mid, widths.end());
         const float med_w = widths[widths.size() / 2];
         if ((col_max_x - col_min_x) >= 0.28f * reg_w || med_w >= 4.5f * median_h) {
             has_wide_prose_col = true;
@@ -408,17 +452,8 @@ std::vector<size_t> SortBoxesReadingOrder(std::vector<OcrBox>& boxes) {
     entries.reserve(boxes.size());
     for (size_t i = 0; i < boxes.size(); ++i) {
         if (boxes[i].points.size() < 4) continue;
-        float min_x = boxes[i].points[0].x;
-        float max_x = boxes[i].points[0].x;
-        float min_y = boxes[i].points[0].y;
-        float max_y = boxes[i].points[0].y;
-        for (const auto& pt : boxes[i].points) {
-            min_x = std::min(min_x, pt.x);
-            max_x = std::max(max_x, pt.x);
-            min_y = std::min(min_y, pt.y);
-            max_y = std::max(max_y, pt.y);
-        }
-        entries.push_back({i, min_x, max_x, min_y, max_y});
+        const BoxAabb aabb = ComputeBoxAabb(boxes[i]);
+        entries.push_back({i, aabb.left, aabb.right, aabb.top, aabb.bottom});
     }
 
     std::vector<BoxEntry> ordered;
@@ -545,7 +580,8 @@ double EstimateSkewDeg(const std::vector<OcrBox>& boxes) {
         }
     }
     if (angles.size() < 2) return 0.0;
-    std::nth_element(angles.begin(), angles.begin() + angles.size() / 2, angles.end());
+    const auto a_mid = static_cast<std::ptrdiff_t>(angles.size() / 2);
+    std::nth_element(angles.begin(), angles.begin() + a_mid, angles.end());
     return angles[angles.size() / 2];
 }
 
@@ -554,9 +590,12 @@ std::vector<cv::Rect> DetectWiredTableCells(const cv::Mat& bgr) {
     if (bgr.empty() || bgr.cols < 120 || bgr.rows < 80) return cells;
 
     cv::Mat gray;
-    if (bgr.channels() == 3) cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
-    else if (bgr.channels() == 4) cv::cvtColor(bgr, gray, cv::COLOR_BGRA2GRAY);
-    else gray = bgr;
+    if (bgr.channels() == 3 || bgr.channels() == 4) {
+        const int code = (bgr.channels() == 3) ? cv::COLOR_BGR2GRAY : cv::COLOR_BGRA2GRAY;
+        cv::cvtColor(bgr, gray, code);
+    } else {
+        gray = bgr;
+    }
 
     cv::Mat dark;
     cv::adaptiveThreshold(gray, dark, 255, cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY_INV, 15, 10);
@@ -649,7 +688,7 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
         if (!b.line_indices.empty()) active.push_back(&b);
     }
     std::sort(active.begin(), active.end(), [](const CellBox* a, const CellBox* b) {
-        if (std::abs(a->rect.y - b->rect.y) > 12) return a->rect.y < b->rect.y;
+        if (a->rect.y != b->rect.y) return a->rect.y < b->rect.y;
         return a->rect.x < b->rect.x;
     });
 
@@ -668,6 +707,27 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
     auto line_x = [&](size_t li) -> float {
         return lines[li].box.points.empty() ? 0.0f : lines[li].box.points[0].x;
     };
+    auto cluster_lines_into_rows = [&](std::vector<size_t>& indices, float y_thresh) {
+        std::sort(indices.begin(), indices.end(), [&](size_t i1, size_t i2) {
+            const float y1 = line_y(i1), y2 = line_y(i2);
+            if (y1 != y2) return y1 < y2;
+            return line_x(i1) < line_x(i2);
+        });
+        std::vector<std::vector<size_t>> rows;
+        for (size_t idx : indices) {
+            if (rows.empty() || std::abs(line_y(idx) - line_y(rows.back().front())) > y_thresh) {
+                rows.push_back({idx});
+            } else {
+                rows.back().push_back(idx);
+            }
+        }
+        for (auto& row : rows) {
+            std::sort(row.begin(), row.end(), [&](size_t i1, size_t i2) {
+                return line_x(i1) < line_x(i2);
+            });
+        }
+        return rows;
+    };
 
     struct OutputBlock {
         float y = 0.0f;
@@ -684,15 +744,13 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
         blk.y = static_cast<float>(r.front()->rect.y);
         for (CellBox* cell : r) {
             auto idxs = cell->line_indices;
-            std::sort(idxs.begin(), idxs.end(), [&](size_t i1, size_t i2) {
-                const float y1 = line_y(i1), y2 = line_y(i2);
-                if (std::abs(y1 - y2) > 8.0f) return y1 < y2;
-                return line_x(i1) < line_x(i2);
-            });
+            const auto cell_rows = cluster_lines_into_rows(idxs, 8.0f);
             std::string cell_txt;
-            for (size_t idx : idxs) {
-                if (!cell_txt.empty()) cell_txt += " ";
-                cell_txt += lines[idx].text;
+            for (const auto& crow : cell_rows) {
+                for (size_t idx : crow) {
+                    if (!cell_txt.empty()) cell_txt += " ";
+                    cell_txt += lines[idx].text;
+                }
             }
             if (!cell_txt.empty()) {
                 if (!blk.text.empty()) blk.text += "\t";
@@ -706,23 +764,8 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
 
     // Group any non-table lines (e.g. titles/captions outside table borders) into visual rows
     if (!orphan_indices.empty()) {
-        std::sort(orphan_indices.begin(), orphan_indices.end(), [&](size_t i1, size_t i2) {
-            const float y1 = line_y(i1), y2 = line_y(i2);
-            if (std::abs(y1 - y2) > 10.0f) return y1 < y2;
-            return line_x(i1) < line_x(i2);
-        });
-        std::vector<std::vector<size_t>> orphan_rows;
-        for (size_t idx : orphan_indices) {
-            if (orphan_rows.empty() || std::abs(line_y(idx) - line_y(orphan_rows.back().front())) > 12.0f) {
-                orphan_rows.push_back({idx});
-            } else {
-                orphan_rows.back().push_back(idx);
-            }
-        }
-        for (auto& orow : orphan_rows) {
-            std::sort(orow.begin(), orow.end(), [&](size_t i1, size_t i2) {
-                return line_x(i1) < line_x(i2);
-            });
+        const auto orphan_rows = cluster_lines_into_rows(orphan_indices, 12.0f);
+        for (const auto& orow : orphan_rows) {
             OutputBlock blk;
             blk.y = line_y(orow.front());
             for (size_t idx : orow) {
@@ -754,15 +797,22 @@ void PPOCRv6Engine::ApplyExtraOptions(const OcrBackendConfig& config) {
         spec_.limit_side_len = config.limit_side_len;
         spec_.embedded_limit_side_len = config.limit_side_len;
     }
+    auto parse_pos_int = [&](int& target, const std::string& val_str) {
+        const int parsed = std::stoi(val_str);
+        if (parsed <= 0) {
+            throw std::out_of_range("must be > 0");
+        }
+        target = parsed;
+    };
     for (const auto& kv : config.extra_opts) {
         try {
             if (kv.first == "det_db_thresh") spec_.det_db_thresh = std::stof(kv.second);
             else if (kv.first == "det_box_thresh") spec_.det_box_thresh = std::stof(kv.second);
             else if (kv.first == "unclip_ratio") spec_.unclip_ratio = std::stof(kv.second);
-            else if (kv.first == "limit_side_len") spec_.limit_side_len = std::stoi(kv.second);
-            else if (kv.first == "embedded_limit_side_len") spec_.embedded_limit_side_len = std::stoi(kv.second);
-            else if (kv.first == "max_side_limit") spec_.max_side_limit = std::stoi(kv.second);
-            else if (kv.first == "rec_img_h") spec_.rec_img_h = std::stoi(kv.second);
+            else if (kv.first == "limit_side_len") parse_pos_int(spec_.limit_side_len, kv.second);
+            else if (kv.first == "embedded_limit_side_len") parse_pos_int(spec_.embedded_limit_side_len, kv.second);
+            else if (kv.first == "max_side_limit") parse_pos_int(spec_.max_side_limit, kv.second);
+            else if (kv.first == "rec_img_h") parse_pos_int(spec_.rec_img_h, kv.second);
             else if (kv.first == "cls_thresh") spec_.cls_thresh = std::stof(kv.second);
             else if (kv.first == "det_limit_type") spec_.det_limit_type = kv.second;
             else if (kv.first == "auto_rotate") {
@@ -771,10 +821,16 @@ void PPOCRv6Engine::ApplyExtraOptions(const OcrBackendConfig& config) {
                                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 auto_rotate_ = (low == "1" || low == "true" || low == "yes" || low == "on");
             }
-        } catch (...) {
-            // Ignore malformed option value; keep validated spec default.
+        } catch (const std::exception& ex) {
+            std::cerr << "[doctotext-enh] Warning: ignoring malformed --ocr-opt \""
+                      << kv.first << "\"=\"" << kv.second << "\" (" << ex.what() << "); keeping default.\n";
         }
     }
+    spec_.rec_img_h = std::max(1, spec_.rec_img_h);
+    spec_.rec_min_w = std::max(1, spec_.rec_min_w);
+    spec_.rec_max_w = std::max(spec_.rec_min_w, spec_.rec_max_w);
+    spec_.limit_side_len = std::max(32, spec_.limit_side_len);
+    spec_.embedded_limit_side_len = std::max(32, spec_.embedded_limit_side_len);
 }
 
 bool PPOCRv6Engine::LoadDictionary(const std::string& dict_path, std::string* err) {
@@ -831,10 +887,9 @@ bool PPOCRv6Engine::Initialize(const OcrBackendConfig& config, std::string* err)
 
         det_helper_ = std::make_unique<OnnxRuntimeHelper>(spec_.det_model_path, session_cfg);
         rec_helper_ = std::make_unique<OnnxRuntimeHelper>(spec_.rec_model_path, session_cfg);
+        cls_helper_.reset();
         if (!spec_.cls_model_path.empty()) {
             cls_helper_ = std::make_unique<OnnxRuntimeHelper>(spec_.cls_model_path, session_cfg);
-        } else {
-            cls_helper_.reset();
         }
 
         // Auto-append trailing space when Rec model output class count includes PaddleOCR's use_space_char slot.
@@ -870,6 +925,9 @@ cv::Size PPOCRv6Engine::DetResize(cv::Mat& img, int limit_side_len, int max_side
                                   int align, const std::string& limit_type) {
     if (img.empty()) {
         return cv::Size();
+    }
+    if (align <= 0) {
+        align = 1;
     }
     const int h = img.rows;
     const int w = img.cols;
@@ -927,7 +985,7 @@ std::vector<float> PPOCRv6Engine::DetPreprocess(const cv::Mat& img_bgr, const st
 
     const size_t h = static_cast<size_t>(channels[0].rows);
     const size_t w = static_cast<size_t>(channels[0].cols);
-    std::vector<float> data(size_t{3} * h * w);
+    std::vector<float> data(static_cast<size_t>(3) * h * w);
     for (size_t c = 0; c < 3; ++c) {
         for (size_t y = 0; y < h; ++y) {
             const float* row = channels[c].ptr<float>(static_cast<int>(y));
@@ -971,6 +1029,9 @@ cv::Mat PPOCRv6Engine::GetRotateCrop(const cv::Mat& img, const std::vector<OcrPo
 
 std::vector<float> PPOCRv6Engine::RecPreprocess(const cv::Mat& crop_bgr, int target_h, int target_w,
                                                 int max_img_w, const std::string& color_order) {
+    if (crop_bgr.empty() || target_h <= 0 || max_img_w <= 0) {
+        return {};
+    }
     const int h = crop_bgr.rows;
     const int w = crop_bgr.cols;
     const float wh_ratio = static_cast<float>(w) / static_cast<float>(h);
@@ -1003,6 +1064,10 @@ std::vector<float> PPOCRv6Engine::RecPreprocess(const cv::Mat& crop_bgr, int tar
 std::string PPOCRv6Engine::CtcDecode(const float* logits, int T, int C,
                                      const std::vector<std::string>& char_dict,
                                      float* out_conf) {
+    if (!logits || T <= 0 || C <= 0) {
+        if (out_conf) *out_conf = 0.0f;
+        return "";
+    }
     std::string result;
     int prev = -1;
     float conf_sum = 0.0f;
@@ -1100,6 +1165,13 @@ std::vector<OcrBox> PPOCRv6Engine::DetectTextBoxes(const cv::Mat& norm_bgr, int 
     inputs.push_back(det_helper_->CreateTensor(det_in, {1, 3, det_h, det_w}));
 
     auto det_out = det_helper_->Run(det_helper_->GetInputNames(), inputs, det_helper_->GetOutputNames(), true);
+    if (det_out.empty()) {
+        return {};
+    }
+    const size_t det_elems = det_out[0].GetTensorTypeAndShapeInfo().GetElementCount();
+    if (det_elems < static_cast<size_t>(det_h) * static_cast<size_t>(det_w)) {
+        return {};
+    }
     const float* pred = det_out[0].GetTensorData<float>();
 
     const auto t1 = std::chrono::high_resolution_clock::now();
@@ -1136,7 +1208,7 @@ std::vector<OcrBox> PPOCRv6Engine::DetectTextBoxes(const cv::Mat& norm_bgr, int 
         int count = 0;
         for (int y = 0; y < bbox.height; ++y) {
             const uchar* mask_row = crop_mask.ptr<uchar>(y);
-            const float* pred_row = pred + (bbox.y + y) * det_w + bbox.x;
+            const float* pred_row = pred + static_cast<std::ptrdiff_t>(bbox.y + y) * static_cast<std::ptrdiff_t>(det_w) + bbox.x;
             for (int x = 0; x < bbox.width; ++x) {
                 if (mask_row[x] == 255) {
                     sum += pred_row[x];
@@ -1190,7 +1262,7 @@ std::vector<OcrBox> PPOCRv6Engine::DetectTextBoxes(const cv::Mat& norm_bgr, int 
 
         // Order corners as (TL, TR, BL, BR) using X-first grouping so tilted lines (> ~2 deg) do not invert.
         std::sort(pts.begin(), pts.end(), [](const cv::Point2f& a, const cv::Point2f& b) {
-            if (std::abs(a.x - b.x) > 1e-3f) return a.x < b.x;
+            if (a.x != b.x) return a.x < b.x;
             return a.y < b.y;
         });
         cv::Point2f tl = pts[0];
@@ -1230,22 +1302,28 @@ bool PPOCRv6Engine::RecognizeSingleBox(const cv::Mat& norm_bgr,
     }
 
     const int target_h = spec_.rec_img_h;
+    if (target_h <= 0) return false;
     const int target_w = std::max(
         spec_.rec_min_w,
         static_cast<int>(static_cast<float>(crop.cols) * (static_cast<float>(target_h) / static_cast<float>(crop.rows))));
     auto rec_in = RecPreprocess(crop, target_h, target_w, spec_.rec_max_w, spec_.rec_color_order);
     const int cur_w = static_cast<int>(rec_in.size()) / (3 * target_h);
+    if (cur_w <= 0) return false;
 
     std::vector<Ort::Value> rec_inputs;
     rec_inputs.push_back(rec_helper_->CreateTensor(rec_in, {1, 3, target_h, cur_w}));
 
     auto r_out = rec_helper_->Run(
         rec_helper_->GetInputNames(), rec_inputs, rec_helper_->GetOutputNames(), release_arena);
+    if (r_out.empty()) return false;
     const auto shape = OnnxRuntimeHelper::GetTensorShape(r_out[0]);
-    if (shape.size() < 3) return false;
+    if (shape.size() < 3 || shape[1] <= 0 || shape[2] <= 0) return false;
 
     const int T = static_cast<int>(shape[1]);
     const int C = static_cast<int>(shape[2]);
+    if (r_out[0].GetTensorTypeAndShapeInfo().GetElementCount() < static_cast<size_t>(T) * static_cast<size_t>(C)) {
+        return false;
+    }
     const float* logits = r_out[0].GetTensorData<float>();
 
     float conf = 0.0f;
@@ -1253,6 +1331,125 @@ bool PPOCRv6Engine::RecognizeSingleBox(const cv::Mat& norm_bgr,
     if (out_text) *out_text = std::move(text);
     if (out_conf) *out_conf = conf;
     return true;
+}
+
+void PPOCRv6Engine::ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
+                                              int limit_side,
+                                              std::vector<OcrBox>& boxes,
+                                              double& total_det_ms,
+                                              double& rec_probe_ms) {
+    auto run_det = [&]() {
+        double det_step_ms = 0.0;
+        boxes = DetectTextBoxes(norm_bgr, limit_side, &det_step_ms);
+        total_det_ms += det_step_ms;
+        boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
+                                   [](const OcrBox& b) { return b.points.size() < 4; }),
+                    boxes.end());
+    };
+
+    if (auto_rotate_ && !boxes.empty()) {
+        size_t vert_boxes = 0;
+        for (const auto& b : boxes) {
+            const BoxAabb aabb = ComputeBoxAabb(b);
+            if (aabb.height() > aabb.width() * 1.5f) {
+                ++vert_boxes;
+            }
+        }
+        if (vert_boxes * 2 > boxes.size()) {
+            const auto samples = TopLongestBoxIndices(boxes, 3);
+            double sum0 = 0.0;
+            double sum180 = 0.0;
+            size_t cnt0 = 0;
+            size_t cnt180 = 0;
+            const auto tp0 = std::chrono::high_resolution_clock::now();
+            for (size_t idx : samples) {
+                std::string t;
+                float c = 0.0f;
+                if (RecognizeSingleBox(norm_bgr, boxes[idx], false, false, &t, &c) && !t.empty()) {
+                    sum0 += c;
+                    ++cnt0;
+                }
+                if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c) && !t.empty()) {
+                    sum180 += c;
+                    ++cnt180;
+                }
+            }
+            rec_probe_ms += std::chrono::duration<double, std::milli>(
+                std::chrono::high_resolution_clock::now() - tp0).count();
+            const float c0 = cnt0 ? static_cast<float>(sum0 / static_cast<double>(cnt0)) : 0.0f;
+            const float c180 = cnt180 ? static_cast<float>(sum180 / static_cast<double>(cnt180)) : 0.0f;
+            norm_bgr = Rotate90Step(norm_bgr, (c180 > c0) ? 270 : 90);
+            run_det();
+        }
+    }
+
+    if (boxes.size() >= 2) {
+        const double skew = EstimateSkewDeg(boxes);
+        if (std::abs(skew) >= 2.0 && std::abs(skew) < 65.0) {
+            norm_bgr = RotateArbitraryWhite(norm_bgr, skew);
+            run_det();
+        }
+    }
+}
+
+void PPOCRv6Engine::ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
+                                              int limit_side,
+                                              std::vector<OcrBox>& boxes,
+                                              std::vector<size_t>& box_row_ids,
+                                              std::vector<PreDecodedBox>& cached,
+                                              double& total_det_ms,
+                                              double& rec_probe_ms) {
+    if (!auto_rotate_ || boxes.empty()) {
+        return;
+    }
+
+    const auto samples = TopLongestBoxIndices(boxes, 3);
+    double sum0 = 0.0;
+    size_t cnt0 = 0;
+    const auto tp0 = std::chrono::high_resolution_clock::now();
+    for (size_t idx : samples) {
+        std::string t;
+        float c = 0.0f;
+        if (RecognizeSingleBox(norm_bgr, boxes[idx], false, false, &t, &c)) {
+            cached[idx] = {true, t, c};
+            if (!t.empty()) {
+                sum0 += c;
+                ++cnt0;
+            }
+        }
+    }
+    const float avg0 = cnt0 ? static_cast<float>(sum0 / static_cast<double>(cnt0)) : 0.0f;
+    bool flipped = false;
+    if (avg0 < 0.75f) {
+        double sum180 = 0.0;
+        size_t cnt180 = 0;
+        for (size_t idx : samples) {
+            std::string t;
+            float c = 0.0f;
+            if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c) && !t.empty()) {
+                sum180 += c;
+                ++cnt180;
+            }
+        }
+        const float avg180 = cnt180 ? static_cast<float>(sum180 / static_cast<double>(cnt180)) : 0.0f;
+        if (avg180 > avg0 + 0.05f) {
+            flipped = true;
+        }
+    }
+    rec_probe_ms += std::chrono::duration<double, std::milli>(
+        std::chrono::high_resolution_clock::now() - tp0).count();
+
+    if (flipped) {
+        norm_bgr = Rotate90Step(norm_bgr, 180);
+        double det_step_ms = 0.0;
+        boxes = DetectTextBoxes(norm_bgr, limit_side, &det_step_ms);
+        total_det_ms += det_step_ms;
+        boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
+                                   [](const OcrBox& b) { return b.points.size() < 4; }),
+                    boxes.end());
+        box_row_ids = SortBoxesReadingOrder(boxes);
+        cached.assign(boxes.size(), PreDecodedBox{});
+    }
 }
 
 OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded) {
@@ -1286,93 +1483,20 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
         }
 
         const int limit_side = is_embedded ? spec_.embedded_limit_side_len : spec_.limit_side_len;
-        std::vector<OcrBox> boxes;
-        auto run_det = [&]() {
-            double det_step_ms = 0.0;
-            boxes = DetectTextBoxes(norm_bgr, limit_side, &det_step_ms);
-            result.det_ms += det_step_ms;
-            boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
-                                       [](const OcrBox& b) { return b.points.size() < 4; }),
-                        boxes.end());
-        };
-        run_det();
+        std::vector<OcrBox> boxes = DetectTextBoxes(norm_bgr, limit_side, &result.det_ms);
+        boxes.erase(std::remove_if(boxes.begin(), boxes.end(),
+                                   [](const OcrBox& b) { return b.points.size() < 4; }),
+                    boxes.end());
 
-        if (boxes.empty()) {
-            result.success = true;
-            result.total_ms = result.det_ms;
-            return result;
-        }
-
-        auto top_sample_indices = [&](size_t max_k) {
-            std::vector<size_t> by_len(boxes.size());
-            std::iota(by_len.begin(), by_len.end(), 0);
-            std::sort(by_len.begin(), by_len.end(), [&](size_t a, size_t b) {
-                const float wa = std::hypot(boxes[a].points[1].x - boxes[a].points[0].x,
-                                            boxes[a].points[1].y - boxes[a].points[0].y);
-                const float ha = std::hypot(boxes[a].points[2].x - boxes[a].points[0].x,
-                                            boxes[a].points[2].y - boxes[a].points[0].y);
-                const float wb = std::hypot(boxes[b].points[1].x - boxes[b].points[0].x,
-                                            boxes[b].points[1].y - boxes[b].points[0].y);
-                const float hb = std::hypot(boxes[b].points[2].x - boxes[b].points[0].x,
-                                            boxes[b].points[2].y - boxes[b].points[0].y);
-                return std::max(wa, ha) > std::max(wb, hb);
-            });
-            if (by_len.size() > max_k) by_len.resize(max_k);
-            return by_len;
-        };
-
-        const auto tr0 = std::chrono::high_resolution_clock::now();
-
-        // Optional 360-deg enhanced rotation detection: vertical box check for 90/270 deg.
-        if (auto_rotate_ && !boxes.empty()) {
-            size_t vert_boxes = 0;
-            for (const auto& b : boxes) {
-                float min_x = b.points[0].x, max_x = b.points[0].x;
-                float min_y = b.points[0].y, max_y = b.points[0].y;
-                for (const auto& p : b.points) {
-                    min_x = std::min(min_x, p.x); max_x = std::max(max_x, p.x);
-                    min_y = std::min(min_y, p.y); max_y = std::max(max_y, p.y);
-                }
-                if ((max_y - min_y) > (max_x - min_x) * 1.5f) {
-                    ++vert_boxes;
-                }
-            }
-            if (vert_boxes * 2 > boxes.size()) {
-                const auto samples = top_sample_indices(3);
-                double sum0 = 0.0, sum180 = 0.0;
-                size_t cnt0 = 0, cnt180 = 0;
-                for (size_t idx : samples) {
-                    std::string t;
-                    float c = 0.0f;
-                    if (RecognizeSingleBox(norm_bgr, boxes[idx], false, false, &t, &c) && !t.empty()) {
-                        sum0 += c; ++cnt0;
-                    }
-                    if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c) && !t.empty()) {
-                        sum180 += c; ++cnt180;
-                    }
-                }
-                const float c0 = cnt0 ? static_cast<float>(sum0 / cnt0) : 0.0f;
-                const float c180 = cnt180 ? static_cast<float>(sum180 / cnt180) : 0.0f;
-                const int fix_cw = (c180 > c0) ? 270 : 90;
-                norm_bgr = Rotate90Step(norm_bgr, fix_cw);
-                run_det();
-            }
-        }
-
-        // Default Scheme A deskew: align tilted scans/photos (|theta| in [2, 65) deg) horizontally before Rec.
-        if (boxes.size() >= 2) {
-            const double skew = EstimateSkewDeg(boxes);
-            if (std::abs(skew) >= 2.0 && std::abs(skew) < 65.0) {
-                norm_bgr = RotateArbitraryWhite(norm_bgr, skew);
-                run_det();
-            }
-        }
+        double rec_probe_ms = 0.0;
+        ApplyOrientationAndDeskew(norm_bgr, limit_side, boxes, result.det_ms, rec_probe_ms);
 
         std::vector<size_t> box_row_ids = SortBoxesReadingOrder(boxes);
 
         if (boxes.empty()) {
             result.success = true;
-            result.total_ms = result.det_ms;
+            result.rec_ms = rec_probe_ms;
+            result.total_ms = result.det_ms + result.rec_ms;
             return result;
         }
 
@@ -1383,72 +1507,25 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
             if (w * h < 200.0f || std::max(w, h) < 16.0f) {
                 result.success = true;
                 result.filtered = true;
-                result.total_ms = result.det_ms;
+                result.rec_ms = rec_probe_ms;
+                result.total_ms = result.det_ms + result.rec_ms;
                 return result;
             }
         }
 
-        struct CachedDecode {
-            bool valid = false;
-            std::string text;
-            float conf = 0.0f;
-        };
-        std::vector<CachedDecode> cached(boxes.size());
+        std::vector<PreDecodedBox> cached(boxes.size());
+        ProbeAndFixUpsideDown180(norm_bgr, limit_side, boxes, box_row_ids, cached, result.det_ms, rec_probe_ms);
 
-        // Optional 360-deg enhanced rotation detection: Top-3 longest boxes 180-deg check (reused on 0-deg upright).
-        if (auto_rotate_ && !boxes.empty()) {
-            const auto samples = top_sample_indices(3);
-            double sum0 = 0.0;
-            size_t cnt0 = 0;
-            for (size_t idx : samples) {
-                std::string t;
-                float c = 0.0f;
-                if (RecognizeSingleBox(norm_bgr, boxes[idx], false, false, &t, &c)) {
-                    cached[idx] = {true, t, c};
-                    if (!t.empty()) { sum0 += c; ++cnt0; }
-                }
-            }
-            const float avg0 = cnt0 ? static_cast<float>(sum0 / cnt0) : 0.0f;
-            if (avg0 < 0.75f) {
-                double sum180 = 0.0;
-                size_t cnt180 = 0;
-                for (size_t idx : samples) {
-                    std::string t;
-                    float c = 0.0f;
-                    if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c) && !t.empty()) {
-                        sum180 += c; ++cnt180;
-                    }
-                }
-                const float avg180 = cnt180 ? static_cast<float>(sum180 / cnt180) : 0.0f;
-                if (avg180 > avg0 + 0.05f) {
-                    norm_bgr = Rotate90Step(norm_bgr, 180);
-                    run_det();
-                    box_row_ids = SortBoxesReadingOrder(boxes);
-                    cached.assign(boxes.size(), CachedDecode{});
-                }
+        size_t last_uncached_bi = SIZE_MAX;
+        for (size_t i = boxes.size(); i > 0; --i) {
+            if (!cached[i - 1].valid) {
+                last_uncached_bi = i - 1;
+                break;
             }
         }
 
         const bool has_multiple_rows = !box_row_ids.empty() && box_row_ids.back() > box_row_ids.front();
-        const auto box_h = [](const OcrBox& b) -> float {
-            if (b.points.empty()) return 12.0f;
-            float min_y = b.points[0].y, max_y = b.points[0].y;
-            for (const auto& p : b.points) {
-                min_y = std::min(min_y, p.y);
-                max_y = std::max(max_y, p.y);
-            }
-            return std::max(1.0f, max_y - min_y);
-        };
-        const auto box_x_bounds = [](const OcrBox& b) -> std::pair<float, float> {
-            if (b.points.empty()) return {0.0f, 0.0f};
-            float min_x = b.points[0].x, max_x = b.points[0].x;
-            for (const auto& p : b.points) {
-                min_x = std::min(min_x, p.x);
-                max_x = std::max(max_x, p.x);
-            }
-            return {min_x, max_x};
-        };
-
+        const auto tr0 = std::chrono::high_resolution_clock::now();
         size_t last_emitted_row = SIZE_MAX;
         size_t last_emitted_idx = SIZE_MAX;
         for (size_t bi = 0; bi < boxes.size(); ++bi) {
@@ -1458,8 +1535,8 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
                 text = std::move(cached[bi].text);
                 conf = cached[bi].conf;
             } else {
-                const bool is_last_box = (bi + 1 == boxes.size());
-                if (!RecognizeSingleBox(norm_bgr, boxes[bi], false, is_last_box, &text, &conf)) {
+                const bool is_last_uncached = (bi == last_uncached_bi);
+                if (!RecognizeSingleBox(norm_bgr, boxes[bi], false, is_last_uncached, &text, &conf)) {
                     continue;
                 }
             }
@@ -1479,10 +1556,10 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
                 if (cur_row == last_emitted_row) {
                     const char* sep = " ";
                     if (has_multiple_rows && last_emitted_idx < boxes.size()) {
-                        const float prev_right = box_x_bounds(boxes[last_emitted_idx]).second;
-                        const float cur_left = box_x_bounds(boxes[bi]).first;
-                        const float min_h = std::min(box_h(boxes[last_emitted_idx]), box_h(boxes[bi]));
-                        if (cur_left - prev_right > 1.8f * min_h) {
+                        const BoxAabb prev_box = ComputeBoxAabb(boxes[last_emitted_idx]);
+                        const BoxAabb cur_box = ComputeBoxAabb(boxes[bi]);
+                        const float min_h = std::min(prev_box.height(), cur_box.height());
+                        if (cur_box.left - prev_box.right > 1.8f * min_h) {
                             sep = "\t";
                         }
                     }
@@ -1508,7 +1585,7 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
         }
 
         const auto tr1 = std::chrono::high_resolution_clock::now();
-        result.rec_ms = std::chrono::duration<double, std::milli>(tr1 - tr0).count();
+        result.rec_ms = rec_probe_ms + std::chrono::duration<double, std::milli>(tr1 - tr0).count();
         result.total_ms = result.det_ms + result.rec_ms;
 
         if (config_.enable_filter &&
@@ -1533,10 +1610,20 @@ OcrResult PPOCRv6Engine::Recognize(const OcrImageInput& input) {
         return result;
     }
 
+    bool enable_filter = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!initialized_) {
+            result.error_message = "PP-OCRv6 engine not initialized";
+            return result;
+        }
+        enable_filter = config_.enable_filter;
+    }
+
     const FilterOptions filter_opts =
         input.is_embedded ? FilterOptions::EmbeddedDefaults() : FilterOptions::StandaloneDefaults();
     const ImageFilter filter(filter_opts);
-    if (config_.enable_filter &&
+    if (enable_filter &&
         filter.PrecheckBuffer(input.image_name, input.encoded_bytes, input.encoded_size) != FilterDecision::kPass) {
         result.success = true;
         result.filtered = true;
@@ -1551,9 +1638,24 @@ OcrResult PPOCRv6Engine::Recognize(const OcrImageInput& input) {
         std::vector<cv::Mat> pages;
         if (cv::imdecodemulti(buf_view, cv::IMREAD_UNCHANGED, pages) && !pages.empty()) {
             OcrResult merged;
-            merged.success = true;
+            bool any_success = false;
+            bool any_non_filtered = false;
+            std::string first_error;
             for (const auto& page : pages) {
-                AppendRecognizedResult(RecognizeMat(page, input.is_embedded), merged);
+                const OcrResult page_res = RecognizeMat(page, input.is_embedded);
+                if (page_res.success) {
+                    any_success = true;
+                    if (!page_res.filtered) any_non_filtered = true;
+                } else if (first_error.empty() && !page_res.error_message.empty()) {
+                    first_error = page_res.error_message;
+                }
+                AppendRecognizedResult(page_res, merged);
+            }
+            merged.success = any_success;
+            if (!any_success) {
+                merged.error_message = first_error.empty() ? "Failed to recognize TIFF pages" : first_error;
+            } else if (enable_filter && !any_non_filtered && merged.full_text.empty()) {
+                merged.filtered = true;
             }
             return merged;
         }
@@ -1574,18 +1676,27 @@ OcrResult PPOCRv6Engine::Recognize(const OcrImageInput& input) {
         }
 
         OcrResult merged;
-        merged.success = true;
         std::unordered_set<std::string> seen_rows;
         std::unordered_set<std::string> seen_lines;
+        bool any_success = false;
         bool any_non_filtered = false;
+        std::string first_error;
         for (const auto& frame : gif_frames) {
             const OcrResult frame_res = RecognizeMat(frame, input.is_embedded);
-            if (!frame_res.filtered) {
-                any_non_filtered = true;
+            if (frame_res.success) {
+                any_success = true;
+                if (!frame_res.filtered) {
+                    any_non_filtered = true;
+                }
+            } else if (first_error.empty() && !frame_res.error_message.empty()) {
+                first_error = frame_res.error_message;
             }
             AppendRecognizedResultDedup(frame_res, seen_rows, seen_lines, merged);
         }
-        if (config_.enable_filter && !any_non_filtered && merged.full_text.empty()) {
+        merged.success = any_success;
+        if (!any_success) {
+            merged.error_message = first_error.empty() ? "Failed to recognize GIF frames" : first_error;
+        } else if (enable_filter && !any_non_filtered && merged.full_text.empty()) {
             merged.filtered = true;
         }
         return merged;

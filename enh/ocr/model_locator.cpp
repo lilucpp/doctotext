@@ -5,6 +5,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
 #include <vector>
 
 #ifdef _WIN32
@@ -137,6 +140,14 @@ void ApplyModelIni(const fs::path& base_dir, const fs::path& ini_path, PPOCRProf
         const std::string key = ToLower(Trim(cleaned.substr(0, eq)));
         const std::string val = Trim(cleaned.substr(eq + 1));
 
+        auto parse_pos_int = [&](int& target, const std::string& s) {
+            const int parsed = std::stoi(s);
+            if (parsed <= 0) {
+                throw std::out_of_range("must be > 0");
+            }
+            target = parsed;
+        };
+
         try {
             if (key == "det_model") spec.det_model_path = ResolveRelative(base_dir, val);
             else if (key == "rec_model") spec.rec_model_path = ResolveRelative(base_dir, val);
@@ -144,26 +155,29 @@ void ApplyModelIni(const fs::path& base_dir, const fs::path& ini_path, PPOCRProf
             else if (key == "dict") spec.dict_path = ResolveRelative(base_dir, val);
             else if (key == "dict_has_blank_at_0") spec.dict_has_blank_at_0 = ParseBool(val, spec.dict_has_blank_at_0);
             else if (key == "append_space_to_dict") spec.append_space_to_dict = ParseBool(val, spec.append_space_to_dict);
-            else if (key == "color_order") {
-                spec.det_color_order = val;
-            }
-            else if (key == "det_color_order") spec.det_color_order = val;
+            else if (key == "color_order" || key == "det_color_order") spec.det_color_order = val;
             else if (key == "rec_color_order") spec.rec_color_order = val;
             else if (key == "det_limit_type") spec.det_limit_type = ToLower(val);
-            else if (key == "limit_side_len") spec.limit_side_len = std::stoi(val);
-            else if (key == "embedded_limit_side_len") spec.embedded_limit_side_len = std::stoi(val);
-            else if (key == "max_side_limit") spec.max_side_limit = std::stoi(val);
+            else if (key == "limit_side_len") parse_pos_int(spec.limit_side_len, val);
+            else if (key == "embedded_limit_side_len") parse_pos_int(spec.embedded_limit_side_len, val);
+            else if (key == "max_side_limit") parse_pos_int(spec.max_side_limit, val);
             else if (key == "det_db_thresh") spec.det_db_thresh = std::stof(val);
             else if (key == "det_box_thresh") spec.det_box_thresh = std::stof(val);
             else if (key == "unclip_ratio") spec.unclip_ratio = std::stof(val);
-            else if (key == "rec_img_h") spec.rec_img_h = std::stoi(val);
-            else if (key == "rec_min_w") spec.rec_min_w = std::stoi(val);
-            else if (key == "rec_max_w") spec.rec_max_w = std::stoi(val);
+            else if (key == "rec_img_h") parse_pos_int(spec.rec_img_h, val);
+            else if (key == "rec_min_w") parse_pos_int(spec.rec_min_w, val);
+            else if (key == "rec_max_w") parse_pos_int(spec.rec_max_w, val);
             else if (key == "cls_thresh") spec.cls_thresh = std::stof(val);
-        } catch (...) {
-            // Ignore malformed numeric values and preserve preset defaults.
+        } catch (const std::exception& ex) {
+            std::cerr << "[doctotext-enh] Warning: ignoring malformed model.ini option \""
+                      << key << "\"=\"" << val << "\" (" << ex.what() << "); keeping default.\n";
         }
     }
+    spec.rec_img_h = std::max(1, spec.rec_img_h);
+    spec.rec_min_w = std::max(1, spec.rec_min_w);
+    spec.rec_max_w = std::max(spec.rec_min_w, spec.rec_max_w);
+    spec.limit_side_len = std::max(32, spec.limit_side_len);
+    spec.embedded_limit_side_len = std::max(32, spec.embedded_limit_side_len);
 }
 
 } // namespace
@@ -226,14 +240,28 @@ std::string ModelLocator::ResolveModelDir(const std::string& explicit_dir, const
         candidates.push_back(root);
     };
 
+    auto read_env = [](const char* var_name) -> std::string {
+        static std::mutex env_mutex;
+        std::lock_guard<std::mutex> lock(env_mutex);
+#ifdef _WIN32
+        const std::string name_str(var_name ? var_name : "");
+        const std::wstring wname(name_str.begin(), name_str.end());
+        const wchar_t* wval = _wgetenv(wname.c_str()); // NOLINT(concurrency-mt-unsafe)
+        return (wval && *wval) ? fs::path(wval).u8string() : std::string();
+#else
+        const char* val = std::getenv(var_name); // NOLINT(concurrency-mt-unsafe)
+        return val ? std::string(val) : std::string();
+#endif
+    };
+
     if (!explicit_dir.empty()) {
         add_root(fs::u8path(explicit_dir));
     }
-    if (const char* env_dir = std::getenv("DOCTOTEXT_OCR_MODELS")) {
-        if (*env_dir) add_root(fs::u8path(env_dir));
+    if (const std::string env_dir = read_env("DOCTOTEXT_OCR_MODELS"); !env_dir.empty()) {
+        add_root(fs::u8path(env_dir));
     }
-    if (const char* env_ppocr = std::getenv("PPOCR_MODELS_DIR")) {
-        if (*env_ppocr) add_root(fs::u8path(env_ppocr));
+    if (const std::string env_ppocr = read_env("PPOCR_MODELS_DIR"); !env_ppocr.empty()) {
+        add_root(fs::u8path(env_ppocr));
     }
 
     const std::string exe_dir_str = GetExecutableDir();

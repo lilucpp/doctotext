@@ -200,27 +200,39 @@ if(BUILD_ENH_TESTS)
     )
     add_test(
         NAME enh_cli_scanned_pdf
-        COMMAND doctotext-enh "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/scanned_image.pdf"
+        COMMAND doctotext-enh
+            "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/scanned_image.pdf"
     )
     add_test(
         NAME enh_cli_standalone_png
-        COMMAND doctotext-enh "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.png"
+        COMMAND doctotext-enh
+            "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.png"
     )
     add_test(
         NAME enh_cli_standalone_tiff
-        COMMAND doctotext-enh "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.tiff"
+        COMMAND doctotext-enh
+            "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.tiff"
     )
     add_test(
         NAME enh_cli_standalone_gif
-        COMMAND doctotext-enh "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.gif"
+        COMMAND doctotext-enh
+            "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/standalone.gif"
     )
     add_test(
         NAME enh_cli_embedded_docx
-        COMMAND doctotext-enh "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/embedded_image.docx"
+        COMMAND doctotext-enh
+            "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/embedded_image.docx"
     )
     add_test(
         NAME enh_cli_embedded_pptx
-        COMMAND doctotext-enh "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/embedded_image.pptx"
+        COMMAND doctotext-enh
+            "--ocr-models=${CMAKE_CURRENT_SOURCE_DIR}/../models/ppocr_v6"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/embedded_image.pptx"
     )
     add_test(
         NAME enh_cli_no_ocr_docx
@@ -230,13 +242,15 @@ if(BUILD_ENH_TESTS)
         NAME enh_cli_no_ocr_scanned_pdf
         COMMAND doctotext-enh --no-ocr "${CMAKE_CURRENT_SOURCE_DIR}/../tests_img/scanned_image.pdf"
     )
-    set_tests_properties(
-        enh_cli_scanned_pdf
-        enh_cli_standalone_png
-        enh_cli_standalone_tiff
-        enh_cli_standalone_gif
-        enh_cli_embedded_docx
-        enh_cli_embedded_pptx
-        PROPERTIES PASS_REGULAR_EXPRESSION "[^ \t\r\n]+"
+    set_tests_properties(enh_cli_scanned_pdf PROPERTIES PASS_REGULAR_EXPRESSION "Happy New Year")
+    set_tests_properties(enh_cli_standalone_png PROPERTIES PASS_REGULAR_EXPRESSION "The quick brown fox")
+    set_tests_properties(enh_cli_standalone_tiff PROPERTIES PASS_REGULAR_EXPRESSION "TIFF Sample")
+    set_tests_properties(enh_cli_standalone_gif PROPERTIES PASS_REGULAR_EXPRESSION "GIF")
+    set_tests_properties(enh_cli_embedded_docx PROPERTIES PASS_REGULAR_EXPRESSION "考虑io问题")
+    set_tests_properties(enh_cli_embedded_pptx PROPERTIES PASS_REGULAR_EXPRESSION "考虑io问题")
+    set_tests_properties(enh_cli_no_ocr_docx PROPERTIES
+        PASS_REGULAR_EXPRESSION "lilucpp develop"
+        FAIL_REGULAR_EXPRESSION "考虑io问题"
     )
+    set_tests_properties(enh_cli_no_ocr_scanned_pdf PROPERTIES FAIL_REGULAR_EXPRESSION "Happy New Year")
 endif()

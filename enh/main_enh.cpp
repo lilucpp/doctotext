@@ -188,7 +188,8 @@ bool ParseArgs(int argc, char* argv[], EnhOptions& opts, int& exit_code) {
     }
 
     const char* last_arg = argv[argc - 1];
-    if (std::strncmp(last_arg, "--", 2) == 0) {
+    if (std::strncmp(last_arg, "--", 2) == 0 ||
+        (argc >= 3 && std::strcmp(argv[argc - 2], "--ocr-opt") == 0)) {
         std::cerr << "Error: missing FILE argument (got option \"" << last_arg << "\" instead).\n\n";
         PrintHelp();
         exit_code = EXIT_FAILURE;
@@ -444,30 +445,34 @@ int main(int argc, char* argv[]) {
     const size_t link_count = doctotext_extracted_data_get_links_count(data.get());
     if (link_count > 0) {
         DocToTextLink** links = doctotext_extracted_data_get_links(data.get());
-        std::printf("parsed links:\n");
-        for (size_t i = 0; i < link_count; ++i) {
-            const char* url = doctotext_link_get_url(links[i]);
-            const char* link_text = doctotext_link_get_link_text(links[i]);
-            const size_t pos = doctotext_link_get_link_position(links[i]);
-            std::printf("%s @ index = %zu length = %zu\n",
-                        url ? url : "", pos, link_text ? std::strlen(link_text) : 0);
+        if (links) {
+            std::printf("parsed links:\n");
+            for (size_t i = 0; i < link_count; ++i) {
+                const char* url = doctotext_link_get_url(links[i]);
+                const char* link_text = doctotext_link_get_link_text(links[i]);
+                const size_t pos = doctotext_link_get_link_position(links[i]);
+                std::printf("%s @ index = %zu length = %zu\n",
+                            url ? url : "", pos, link_text ? std::strlen(link_text) : 0);
+            }
         }
     }
 
     const size_t att_count = doctotext_extracted_data_get_attachments_count(data.get());
     if (att_count > 0) {
         DocToTextAttachment** atts = doctotext_extracted_data_get_attachments(data.get());
-        std::printf("parsed attachments:\n");
-        for (size_t i = 0; i < att_count; ++i) {
-            const char* fname = doctotext_attachment_get_file_name(atts[i]);
-            std::printf("\nname: %s\n", fname ? fname : "");
-            const size_t field_cnt = doctotext_attachment_fields_count(atts[i]);
-            char** keys = doctotext_attachment_get_keys(atts[i]);
-            for (size_t j = 0; j < field_cnt && keys; ++j) {
-                if (keys[j] && std::strcmp(keys[j], "Content-ID") != 0) {
-                    DocToTextVariant* val = doctotext_attachment_get_field(atts[i], keys[j]);
-                    const char* sval = val ? doctotext_variant_get_string(val) : "";
-                    std::printf("field: %s, value: %s\n", keys[j], sval ? sval : "");
+        if (atts) {
+            std::printf("parsed attachments:\n");
+            for (size_t i = 0; i < att_count; ++i) {
+                const char* fname = doctotext_attachment_get_file_name(atts[i]);
+                std::printf("\nname: %s\n", fname ? fname : "");
+                const size_t field_cnt = doctotext_attachment_fields_count(atts[i]);
+                char** keys = doctotext_attachment_get_keys(atts[i]);
+                for (size_t j = 0; j < field_cnt && keys; ++j) {
+                    if (keys[j] && std::strcmp(keys[j], "Content-ID") != 0) {
+                        DocToTextVariant* val = doctotext_attachment_get_field(atts[i], keys[j]);
+                        const char* sval = val ? doctotext_variant_get_string(val) : "";
+                        std::printf("field: %s, value: %s\n", keys[j], sval ? sval : "");
+                    }
                 }
             }
         }

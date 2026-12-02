@@ -79,6 +79,13 @@ fi
 # Copy ONNX Runtime shared libraries
 ORT_LIB_DIR="${ONNXRUNTIME_ROOT:-${PROJECT_ROOT}/enh/third_party/onnxruntime/${PLATFORM}}/lib"
 cp -P "${ORT_LIB_DIR}"/libonnxruntime*.so* "${STAGE_DIR}/lib/"
+
+# Collect non-base transitive shared library dependencies (e.g. libxml2, libicu*, liblzma)
+python3 "${PROJECT_ROOT}/scripts/collect_linux_deps.py" \
+    --target-dir "${STAGE_DIR}" \
+    --lib-dir "${STAGE_DIR}/lib"
+
+chmod u+w "${STAGE_DIR}/lib/"*.so* 2>/dev/null || true
 strip "${STAGE_DIR}/lib/"*.so* 2>/dev/null || true
 
 # Copy built-in PP-OCRv6 tiny models and PDF font metrics

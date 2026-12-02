@@ -66,6 +66,25 @@ private:
                             bool release_arena,
                             std::string* out_text,
                             float* out_conf);
+
+    struct PreDecodedBox {
+        bool valid = false;
+        std::string text;
+        float conf = 0.0f;
+    };
+
+    void ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
+                                   int limit_side,
+                                   std::vector<OcrBox>& boxes,
+                                   double& total_det_ms,
+                                   double& rec_probe_ms);
+    void ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
+                                   int limit_side,
+                                   std::vector<OcrBox>& boxes,
+                                   std::vector<size_t>& box_row_ids,
+                                   std::vector<PreDecodedBox>& cached,
+                                   double& total_det_ms,
+                                   double& rec_probe_ms);
 };
 
 } // namespace ocr

@@ -9,7 +9,7 @@
 namespace doctotext_enh {
 namespace ocr {
 
-enum class FilterDecision {
+enum class FilterDecision : std::uint8_t {
     kPass = 0,
     kTooSmallIconOrThumbnail = 1,
     kExtremeAspectRatioStrip = 2,
@@ -57,7 +57,7 @@ struct FilterOptions {
  */
 class ImageFilter {
 public:
-    explicit ImageFilter(FilterOptions options = FilterOptions::EmbeddedDefaults());
+    explicit ImageFilter(const FilterOptions& options = FilterOptions::EmbeddedDefaults());
 
     const FilterOptions& options() const { return options_; }
 

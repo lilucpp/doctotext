@@ -55,8 +55,8 @@ jobs:
               tar -xzf /dist/doctotext-enh-linux-x86_64.tar.gz -C /tmp/pkg
               cd /tmp/pkg/doctotext-enh-linux-x86_64
               ./doctotext-enh --version
-              ./doctotext-enh /tests_img/standalone.png | grep -qE "[A-Za-z0-9]"
-              ./doctotext-enh /tests_img/scanned_image.pdf | grep -qE "[A-Za-z0-9]"
+              ./doctotext-enh /tests_img/standalone.png | grep -qF "The quick brown fox"
+              ./doctotext-enh /tests_img/scanned_image.pdf | grep -qF "Happy New Year"
               ./doctotext-enh --no-ocr /tests_img/embedded_image.docx > /dev/null
             '
 
@@ -144,8 +144,8 @@ jobs:
               tar -xzf /dist/doctotext-enh-linux-arm64.tar.gz -C /tmp/pkg
               cd /tmp/pkg/doctotext-enh-linux-arm64
               ./doctotext-enh --version
-              ./doctotext-enh /tests_img/standalone.png | grep -qE "[A-Za-z0-9]"
-              ./doctotext-enh /tests_img/scanned_image.pdf | grep -qE "[A-Za-z0-9]"
+              ./doctotext-enh /tests_img/standalone.png | grep -qF "The quick brown fox"
+              ./doctotext-enh /tests_img/scanned_image.pdf | grep -qF "Happy New Year"
               ./doctotext-enh --no-ocr /tests_img/embedded_image.docx > /dev/null
             '
 
@@ -216,10 +216,10 @@ jobs:
             $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
             & "$stage\doctotext-enh.exe" --version
             if ($LASTEXITCODE -ne 0) { throw "doctotext-enh.exe --version failed" }
-            $pngOut = & "$stage\doctotext-enh.exe" (Join-Path (Get-Location) "tests_img\standalone.png")
-            if ($LASTEXITCODE -ne 0 -or -not ($pngOut -join "`n")) { throw "standalone.png OCR failed" }
-            $pdfOut = & "$stage\doctotext-enh.exe" (Join-Path (Get-Location) "tests_img\scanned_image.pdf")
-            if ($LASTEXITCODE -ne 0 -or -not ($pdfOut -join "`n")) { throw "scanned_image.pdf OCR failed" }
+            $pngOut = (& "$stage\doctotext-enh.exe" (Join-Path (Get-Location) "tests_img\standalone.png")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($pngOut -notmatch "The quick brown fox")) { throw "standalone.png OCR failed" }
+            $pdfOut = (& "$stage\doctotext-enh.exe" (Join-Path (Get-Location) "tests_img\scanned_image.pdf")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($pdfOut -notmatch "Happy New Year")) { throw "scanned_image.pdf OCR failed" }
             & "$stage\doctotext-enh.exe" --no-ocr (Join-Path (Get-Location) "tests_img\embedded_image.docx") | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "embedded_image.docx --no-ocr failed" }
           } finally {

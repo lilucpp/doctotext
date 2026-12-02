@@ -96,9 +96,19 @@ void TestImageFilterHeaders() {
     EXPECT_EQ(dim.width, 800);
     EXPECT_EQ(dim.height, 600);
 
-    // 5. Truncated buffer
+    // 5. Truncated buffer & high-bit MSB overflow dimensions (no UB)
     std::vector<uint8_t> bad = {0x89, 'P', 'N'};
     dim = ImageFilter::ProbeBufferDimensions(bad.data(), bad.size());
+    EXPECT_TRUE(!dim.valid);
+
+    std::vector<uint8_t> msb_png = png;
+    msb_png[16] = 0x80; // >= 0x80 MSB would shift signed int if unguarded
+    dim = ImageFilter::ProbeBufferDimensions(msb_png.data(), msb_png.size());
+    EXPECT_TRUE(!dim.valid);
+
+    std::vector<uint8_t> neg_bmp = bmp;
+    neg_bmp[22] = 0x00; neg_bmp[23] = 0x00; neg_bmp[24] = 0x00; neg_bmp[25] = 0x80; // INT32_MIN height
+    dim = ImageFilter::ProbeBufferDimensions(neg_bmp.data(), neg_bmp.size());
     EXPECT_TRUE(!dim.valid);
 }
 
@@ -257,6 +267,21 @@ void TestRealPPOCRv6AndCApiIntegration() {
         EXPECT_TRUE(res.success);
         EXPECT_TRUE(!res.full_text.empty());
         EXPECT_TRUE(res.full_text.find(kv.second) != std::string::npos);
+    }
+
+    // 1b. Multi-page TIFF (cv::imdecodemulti + AppendRecognizedResult)
+    {
+        const auto mtiff_bytes = ReadFileBytes(TestAsset("tests_img/multipage.tif"));
+        EXPECT_TRUE(!mtiff_bytes.empty());
+        const OcrResult mtiff_res = engine->Recognize({mtiff_bytes.data(), mtiff_bytes.size(), "multipage.tif", false});
+        EXPECT_TRUE(mtiff_res.success);
+        EXPECT_TRUE(mtiff_res.full_text.find("Page 1") != std::string::npos);
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 9)
+        const size_t p1 = mtiff_res.full_text.find("Page 1");
+        const size_t p2 = mtiff_res.full_text.find("Page 2");
+        EXPECT_TRUE(p2 != std::string::npos);
+        EXPECT_TRUE(p1 != std::string::npos && p1 < p2);
+#endif
     }
 
     // 2. Solid white image encoded as PNG should be filtered out in embedded mode
@@ -518,9 +543,25 @@ void TestRealPPOCRv6AndCApiIntegration() {
         }
     }
 
-    // 8. Unload & re-initialize lifecycle
+    // 8. Unload rejects multi-frame GIF cleanly & re-initialize clamps invalid rec_img_h
+    const auto gif_bytes = make_animated_gif({
+        cv::Mat(80, 180, CV_8UC1, cv::Scalar(255)),
+        cv::Mat(80, 180, CV_8UC1, cv::Scalar(128))
+    });
     engine->Unload();
-    EXPECT_TRUE(engine->Initialize(cfg, &err));
+    {
+        const OcrResult uninit_gif = engine->Recognize({gif_bytes.data(), gif_bytes.size(), "uninit.gif", false});
+        EXPECT_TRUE(!uninit_gif.success);
+        EXPECT_TRUE(!uninit_gif.error_message.empty());
+    }
+    OcrBackendConfig clamped_cfg = cfg;
+    clamped_cfg.extra_opts["rec_img_h"] = "0";
+    EXPECT_TRUE(engine->Initialize(clamped_cfg, &err));
+    {
+        const auto png_bytes = ReadFileBytes(TestAsset("tests_img/standalone.png"));
+        const OcrResult r = engine->Recognize({png_bytes.data(), png_bytes.size(), "standalone.png", false});
+        EXPECT_TRUE(r.success);
+    }
     doctotext_set_unzip_command(nullptr);
 }
 
