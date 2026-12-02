@@ -48,6 +48,49 @@ if(NOT DEFINED OpenCV_DIR OR OpenCV_DIR STREQUAL "")
 endif()
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 
+# Work around prebuilt MinGW static OpenCV archives that embed builder-local MSYS2 paths
+# (e.g. D:/msys64/mingw64/lib/libz.dll.a) inside OpenCVModules.cmake INTERFACE_LINK_LIBRARIES.
+if(WIN32)
+    set(_ENH_ZLIB_FALLBACK "")
+    foreach(_ZLIB_CAND
+        "${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/zlib/lib/libz.a"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../3rdparty/zlib/lib/libz.dll.a"
+    )
+        if(EXISTS "${_ZLIB_CAND}")
+            set(_ENH_ZLIB_FALLBACK "${_ZLIB_CAND}")
+            break()
+        endif()
+    endforeach()
+    if(_ENH_ZLIB_FALLBACK STREQUAL "")
+        find_library(_ENH_WIN_ZLIB_PATH NAMES z libz zlib)
+        if(_ENH_WIN_ZLIB_PATH)
+            set(_ENH_ZLIB_FALLBACK "${_ENH_WIN_ZLIB_PATH}")
+        else()
+            set(_ENH_ZLIB_FALLBACK "-lz")
+        endif()
+    endif()
+    foreach(_OCV_TGT IN ITEMS opencv_core opencv_imgproc opencv_imgcodecs libpng libtiff libjpeg-turbo libwebp)
+        if(TARGET ${_OCV_TGT})
+            get_target_property(_TGT_LIBS ${_OCV_TGT} INTERFACE_LINK_LIBRARIES)
+            if(_TGT_LIBS)
+                set(_NEW_TGT_LIBS "")
+                set(_CHANGED OFF)
+                foreach(_LIB IN LISTS _TGT_LIBS)
+                    if(_LIB MATCHES "^(\\$<LINK_ONLY:)?([^>]*libz(\\.dll)?\\.a)(>)?$" AND NOT EXISTS "${CMAKE_MATCH_2}")
+                        list(APPEND _NEW_TGT_LIBS "${CMAKE_MATCH_1}${_ENH_ZLIB_FALLBACK}${CMAKE_MATCH_4}")
+                        set(_CHANGED ON)
+                    else()
+                        list(APPEND _NEW_TGT_LIBS "${_LIB}")
+                    endif()
+                endforeach()
+                if(_CHANGED)
+                    set_target_properties(${_OCV_TGT} PROPERTIES INTERFACE_LINK_LIBRARIES "${_NEW_TGT_LIBS}")
+                endif()
+            endif()
+        endif()
+    endforeach()
+endif()
+
 # ----------------------------------------------------------------------------
 # 2. Locate ONNX Runtime
 # ----------------------------------------------------------------------------

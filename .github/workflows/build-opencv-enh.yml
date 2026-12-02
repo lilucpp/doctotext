@@ -115,10 +115,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/tmp/ocv/install \
             -DCMAKE_INSTALL_LIBDIR=lib \
-            -DZLIB_ROOT=/mingw64 \
             -DBUILD_SHARED_LIBS=OFF \
             -DBUILD_LIST=core,imgproc,imgcodecs \
-            -DBUILD_ZLIB=OFF \
+            -DBUILD_ZLIB=ON \
             -DBUILD_JPEG=ON -DWITH_JPEG=ON \
             -DBUILD_PNG=ON -DWITH_PNG=ON \
             -DBUILD_TIFF=ON -DWITH_TIFF=ON \
