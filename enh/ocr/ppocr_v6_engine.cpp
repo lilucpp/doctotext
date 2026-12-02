@@ -597,34 +597,81 @@ std::vector<cv::Rect> DetectWiredTableCells(const cv::Mat& bgr) {
         gray = bgr;
     }
 
-    cv::Mat dark;
-    cv::adaptiveThreshold(gray, dark, 255, cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY_INV, 15, 10);
+    // Combine adaptive local threshold with local-maxima contrast mask so thin light-gray borders
+    // adjacent to dark text do not vanish.
+    cv::Mat dark_adapt;
+    cv::adaptiveThreshold(gray, dark_adapt, 255, cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY_INV, 15, 5);
+    cv::Mat bg_dil;
+    cv::dilate(gray, bg_dil, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(9, 9)));
+    cv::Mat dark_contrast;
+    cv::absdiff(bg_dil, gray, dark_contrast);
+    cv::threshold(dark_contrast, dark_contrast, 10, 255, cv::THRESH_BINARY);
+    cv::Mat dark = dark_adapt | dark_contrast;
 
-    const int h_len = std::max(30, bgr.cols / 16);
-    const int v_len = std::max(25, bgr.rows / 12);
-    cv::Mat horiz, vert;
-    cv::morphologyEx(dark, horiz, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(h_len, 1)));
-    cv::morphologyEx(dark, vert, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(1, v_len)));
+    // Slight directional dilation tolerates 1-3 deg tilt and anti-aliased thin lines before 1D opening.
+    cv::Mat h_dark;
+    cv::Mat v_dark;
+    cv::dilate(dark, h_dark, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(1, 3)));
+    cv::dilate(dark, v_dark, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 1)));
+
+    const int h_len = std::max(28, bgr.cols / 16);
+    const int v_len = std::max(22, bgr.rows / 12);
+    cv::Mat horiz;
+    cv::Mat vert;
+    cv::morphologyEx(h_dark, horiz, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(h_len, 1)));
+    cv::morphologyEx(v_dark, vert, cv::MORPH_OPEN, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(1, v_len)));
 
     if (cv::countNonZero(horiz) < bgr.cols || cv::countNonZero(vert) < bgr.rows) {
         return cells;
     }
 
-    cv::Mat grid = horiz | vert;
-    cv::dilate(grid, grid, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3)));
-    cv::Mat inv_grid = 255 - grid;
+    cv::dilate(horiz, horiz, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(7, 1)));
+    cv::dilate(vert, vert, cv::getStructuringElement(cv::MORPH_RECT, cv::Size(1, 7)));
 
+    cv::Mat grid = horiz | vert;
+    std::vector<cv::Point> nz_pts;
+    cv::findNonZero(grid, nz_pts);
+    if (!nz_pts.empty()) {
+        const cv::Rect gb = cv::boundingRect(nz_pts);
+        const int edge_tol_x = std::max(8, bgr.cols / 40);
+        const int edge_tol_y = std::max(16, bgr.rows / 25);
+        if (gb.x <= edge_tol_x && gb.x + gb.width >= bgr.cols - edge_tol_x &&
+            gb.y <= edge_tol_y && gb.y + gb.height >= bgr.rows - edge_tol_y) {
+            cv::rectangle(grid, cv::Rect(0, 0, bgr.cols, bgr.rows), cv::Scalar(255), 2);
+        }
+    }
+
+    cv::Mat inv_grid = 255 - grid;
     std::vector<std::vector<cv::Point>> contours;
     std::vector<cv::Vec4i> hierarchy;
     cv::findContours(inv_grid, contours, hierarchy, cv::RETR_CCOMP, cv::CHAIN_APPROX_SIMPLE);
 
+    std::vector<cv::Rect> candidates;
     for (size_t i = 0; i < contours.size(); ++i) {
         const cv::Rect r = cv::boundingRect(contours[i]);
-        if (r.width < 20 || r.height < 18) continue;
+        if (r.width < 16 || r.height < 10) continue;
         if (r.width > bgr.cols * 0.92 && r.height > bgr.rows * 0.92) continue;
         const double area = cv::contourArea(contours[i]);
-        if (area < 0.85 * static_cast<double>(r.width) * static_cast<double>(r.height)) continue;
-        cells.push_back(r);
+        if (area < 0.78 * static_cast<double>(r.width) * static_cast<double>(r.height)) continue;
+        candidates.push_back(r);
+    }
+
+    // Drop outer container frames enclosing >= 2 smaller leaf cells so outer borders cannot merge table rows.
+    cells.reserve(candidates.size());
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        int children = 0;
+        const double parent_area = static_cast<double>(candidates[i].area());
+        for (size_t j = 0; j < candidates.size(); ++j) {
+            if (i == j) continue;
+            const double child_area = static_cast<double>(candidates[j].area());
+            if (child_area < 0.7 * parent_area &&
+                static_cast<double>((candidates[i] & candidates[j]).area()) >= 0.9 * child_area) {
+                if (++children >= 2) break;
+            }
+        }
+        if (children < 2) {
+            cells.push_back(candidates[i]);
+        }
     }
     return cells;
 }
@@ -694,10 +741,18 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
 
     std::vector<std::vector<CellBox*>> table_rows;
     for (CellBox* c : active) {
-        if (table_rows.empty() || std::abs(c->rect.y - table_rows.back().front()->rect.y) > 15) {
+        if (table_rows.empty()) {
             table_rows.push_back({c});
-        } else {
+            continue;
+        }
+        const cv::Rect& anchor = table_rows.back().front()->rect;
+        const int overlap =
+            std::min(anchor.y + anchor.height, c->rect.y + c->rect.height) - std::max(anchor.y, c->rect.y);
+        const int min_h = std::max(1, std::min(anchor.height, c->rect.height));
+        if (static_cast<float>(overlap) >= 0.45f * static_cast<float>(min_h)) {
             table_rows.back().push_back(c);
+        } else {
+            table_rows.push_back({c});
         }
     }
 
@@ -785,6 +840,88 @@ std::string FormatWiredTableOutput(const std::vector<cv::Rect>& raw_cells, const
     for (const auto& blk : blocks) {
         if (!out.empty()) out += "\n";
         out += blk.text;
+    }
+    return out;
+}
+
+size_t CountUtf8Codepoints(const std::string& text) {
+    size_t n = 0;
+    for (unsigned char c : text) {
+        if ((c & 0xC0U) != 0x80U) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+// Re-emit borderless multi-column tabular layouts with proportional leading spaces when rows
+// align to a common table margin and wrapped/right-aligned lines sit far to the right.
+std::string FormatTabularAlignedText(const std::vector<OcrLine>& lines,
+                                     const std::vector<size_t>& line_row_ids) {
+    if (lines.empty() || lines.size() != line_row_ids.size()) {
+        return "";
+    }
+
+    struct VisualRow {
+        std::vector<size_t> idxs;
+        float first_left = 0.0f;
+        bool has_tab = false;
+    };
+
+    std::vector<VisualRow> rows;
+    std::vector<float> lefts;
+    std::vector<float> char_widths;
+    size_t tab_rows = 0;
+
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const BoxAabb aabb = ComputeBoxAabb(lines[i].box);
+        if (rows.empty() || line_row_ids[i] != line_row_ids[rows.back().idxs.back()]) {
+            rows.push_back({{i}, aabb.left, false});
+            lefts.push_back(aabb.left);
+        } else {
+            auto& row = rows.back();
+            const BoxAabb prev_aabb = ComputeBoxAabb(lines[row.idxs.back()].box);
+            const float min_h = std::min(prev_aabb.height(), aabb.height());
+            if (!row.has_tab && aabb.left - prev_aabb.right > 1.8f * min_h) {
+                row.has_tab = true;
+                ++tab_rows;
+            }
+            row.idxs.push_back(i);
+        }
+
+        const size_t codepoints = CountUtf8Codepoints(lines[i].text);
+        if (codepoints >= 3 && aabb.width() > 0.0f) {
+            char_widths.push_back(aabb.width() / static_cast<float>(codepoints));
+        }
+    }
+
+    if (rows.size() < 6 || tab_rows < 4 || tab_rows * 2 < rows.size() || char_widths.empty()) {
+        return "";
+    }
+
+    std::sort(lefts.begin(), lefts.end());
+    const float base_left = lefts[lefts.size() / 6];
+    const auto cw_mid = static_cast<std::ptrdiff_t>(char_widths.size() / 2);
+    std::nth_element(char_widths.begin(), char_widths.begin() + cw_mid, char_widths.end());
+    const float char_w = std::max(4.0f, char_widths[char_widths.size() / 2]);
+
+    std::string out;
+    for (const auto& row : rows) {
+        if (!out.empty()) out += "\n";
+        if (row.first_left - base_left >= 2.0f * char_w) {
+            const int spaces = std::min(120, static_cast<int>(std::round((row.first_left - base_left) / char_w)));
+            out.append(static_cast<size_t>(spaces), ' ');
+        }
+        for (size_t k = 0; k < row.idxs.size(); ++k) {
+            const size_t li = row.idxs[k];
+            if (k > 0) {
+                const BoxAabb prev_aabb = ComputeBoxAabb(lines[row.idxs[k - 1]].box);
+                const BoxAabb cur_aabb = ComputeBoxAabb(lines[li].box);
+                const float min_h = std::min(prev_aabb.height(), cur_aabb.height());
+                out += (cur_aabb.left - prev_aabb.right > 1.8f * min_h) ? "\t" : " ";
+            }
+            out += lines[li].text;
+        }
     }
     return out;
 }
@@ -1333,11 +1470,12 @@ bool PPOCRv6Engine::RecognizeSingleBox(const cv::Mat& norm_bgr,
     return true;
 }
 
-void PPOCRv6Engine::ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
+bool PPOCRv6Engine::ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
                                               int limit_side,
                                               std::vector<OcrBox>& boxes,
                                               double& total_det_ms,
                                               double& rec_probe_ms) {
+    bool transformed = false;
     auto run_det = [&]() {
         double det_step_ms = 0.0;
         boxes = DetectTextBoxes(norm_bgr, limit_side, &det_step_ms);
@@ -1380,6 +1518,7 @@ void PPOCRv6Engine::ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
             const float c180 = cnt180 ? static_cast<float>(sum180 / static_cast<double>(cnt180)) : 0.0f;
             norm_bgr = Rotate90Step(norm_bgr, (c180 > c0) ? 270 : 90);
             run_det();
+            transformed = true;
         }
     }
 
@@ -1388,11 +1527,13 @@ void PPOCRv6Engine::ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
         if (std::abs(skew) >= 2.0 && std::abs(skew) < 65.0) {
             norm_bgr = RotateArbitraryWhite(norm_bgr, skew);
             run_det();
+            transformed = true;
         }
     }
+    return transformed;
 }
 
-void PPOCRv6Engine::ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
+bool PPOCRv6Engine::ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
                                               int limit_side,
                                               std::vector<OcrBox>& boxes,
                                               std::vector<size_t>& box_row_ids,
@@ -1400,7 +1541,7 @@ void PPOCRv6Engine::ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
                                               double& total_det_ms,
                                               double& rec_probe_ms) {
     if (!auto_rotate_ || boxes.empty()) {
-        return;
+        return false;
     }
 
     const auto samples = TopLongestBoxIndices(boxes, 3);
@@ -1449,7 +1590,9 @@ void PPOCRv6Engine::ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
                     boxes.end());
         box_row_ids = SortBoxesReadingOrder(boxes);
         cached.assign(boxes.size(), PreDecodedBox{});
+        return true;
     }
+    return false;
 }
 
 OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded) {
@@ -1475,11 +1618,33 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
             return result;
         }
 
-        // Upscale tiny low-resolution images (e.g. 120x40 BMP) before Det+Rec to preserve tight glyph spacing.
+        // Upscale tiny low-resolution images (e.g. 120x40 BMP) or compact narrow-row wired tables (<800px,
+        // median cell height <28px) before Det+Rec to preserve tight glyph spacing and small grid cells.
+        std::vector<cv::Rect> pre_table_cells;
+        bool has_pre_table_cells = false;
         if (std::max(norm_bgr.cols, norm_bgr.rows) < 256) {
             cv::Mat upscaled;
             cv::resize(norm_bgr, upscaled, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
             norm_bgr = std::move(upscaled);
+        } else if (std::max(norm_bgr.cols, norm_bgr.rows) < 800) {
+            pre_table_cells = DetectWiredTableCells(norm_bgr);
+            has_pre_table_cells = true;
+            if (pre_table_cells.size() >= 6) {
+                std::vector<int> cell_heights;
+                cell_heights.reserve(pre_table_cells.size());
+                for (const auto& r : pre_table_cells) {
+                    cell_heights.push_back(r.height);
+                }
+                const auto ch_mid = static_cast<std::ptrdiff_t>(cell_heights.size() / 2);
+                std::nth_element(cell_heights.begin(), cell_heights.begin() + ch_mid, cell_heights.end());
+                if (cell_heights[cell_heights.size() / 2] < 28) {
+                    cv::Mat upscaled;
+                    cv::resize(norm_bgr, upscaled, cv::Size(), 2.0, 2.0, cv::INTER_CUBIC);
+                    norm_bgr = std::move(upscaled);
+                    pre_table_cells.clear();
+                    has_pre_table_cells = false;
+                }
+            }
         }
 
         const int limit_side = is_embedded ? spec_.embedded_limit_side_len : spec_.limit_side_len;
@@ -1489,7 +1654,8 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
                     boxes.end());
 
         double rec_probe_ms = 0.0;
-        ApplyOrientationAndDeskew(norm_bgr, limit_side, boxes, result.det_ms, rec_probe_ms);
+        const bool transformed_orient =
+            ApplyOrientationAndDeskew(norm_bgr, limit_side, boxes, result.det_ms, rec_probe_ms);
 
         std::vector<size_t> box_row_ids = SortBoxesReadingOrder(boxes);
 
@@ -1514,7 +1680,12 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
         }
 
         std::vector<PreDecodedBox> cached(boxes.size());
-        ProbeAndFixUpsideDown180(norm_bgr, limit_side, boxes, box_row_ids, cached, result.det_ms, rec_probe_ms);
+        const bool transformed_flip =
+            ProbeAndFixUpsideDown180(norm_bgr, limit_side, boxes, box_row_ids, cached, result.det_ms, rec_probe_ms);
+        if (transformed_orient || transformed_flip) {
+            pre_table_cells.clear();
+            has_pre_table_cells = false;
+        }
 
         size_t last_uncached_bi = SIZE_MAX;
         for (size_t i = boxes.size(); i > 0; --i) {
@@ -1528,6 +1699,8 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
         const auto tr0 = std::chrono::high_resolution_clock::now();
         size_t last_emitted_row = SIZE_MAX;
         size_t last_emitted_idx = SIZE_MAX;
+        std::vector<size_t> emitted_row_ids;
+        emitted_row_ids.reserve(boxes.size());
         for (size_t bi = 0; bi < boxes.size(); ++bi) {
             std::string text;
             float conf = 0.0f;
@@ -1552,6 +1725,7 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
             result.lines.push_back(std::move(line));
 
             const size_t cur_row = (bi < box_row_ids.size()) ? box_row_ids[bi] : bi;
+            emitted_row_ids.push_back(cur_row);
             if (!result.full_text.empty()) {
                 if (cur_row == last_emitted_row) {
                     const char* sep = " ";
@@ -1573,13 +1747,19 @@ OcrResult PPOCRv6Engine::RecognizeMat(const cv::Mat& bgr_image, bool is_embedded
             last_emitted_idx = bi;
         }
 
-        // Reconstruct structured rows when clear wired table grid lines are detected.
+        // Reconstruct structured rows when clear wired table grid lines are detected,
+        // or apply leading alignment spaces for borderless multi-column tables.
         if (!result.lines.empty()) {
-            const auto table_cells = DetectWiredTableCells(norm_bgr);
-            if (!table_cells.empty()) {
-                const std::string grid_text = FormatWiredTableOutput(table_cells, result.lines);
-                if (!grid_text.empty()) {
-                    result.full_text = grid_text;
+            const std::vector<cv::Rect>& table_cells =
+                has_pre_table_cells ? pre_table_cells : DetectWiredTableCells(norm_bgr);
+            const std::string grid_text =
+                table_cells.empty() ? std::string() : FormatWiredTableOutput(table_cells, result.lines);
+            if (!grid_text.empty()) {
+                result.full_text = grid_text;
+            } else {
+                const std::string aligned_text = FormatTabularAlignedText(result.lines, emitted_row_ids);
+                if (!aligned_text.empty()) {
+                    result.full_text = aligned_text;
                 }
             }
         }

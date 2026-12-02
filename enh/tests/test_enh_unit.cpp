@@ -1,3 +1,4 @@
+#include <array>
 #include <cassert>
 #include <chrono>
 #include <cstdint>
@@ -520,6 +521,102 @@ void TestRealPPOCRv6AndCApiIntegration() {
             const std::string lv_row = grid_res.full_text.substr(p_lv, nl == std::string::npos ? nl : (nl - p_lv));
             EXPECT_TRUE(lv_row.find("(97.7%, n=3)") != std::string::npos);
             EXPECT_TRUE(lv_row.find("(1934 sec, n=2)") != std::string::npos);
+        }
+
+        // 7b. Compact light-gray wired table, 2-deg tilted wired table, and borderless tabular indentation
+        {
+            // Compact light-gray (#CCCCCC) spreadsheet without outer edge borders (row_h = 21px)
+            cv::Mat compact(210, 420, CV_8UC3, cv::Scalar(255, 255, 255));
+            const int xs[] = {130, 270};
+            for (int x : xs) cv::line(compact, cv::Point(x, 0), cv::Point(x, 209), cv::Scalar(204, 204, 204), 1);
+            for (int r = 1; r < 10; ++r) {
+                cv::line(compact, cv::Point(0, r * 21), cv::Point(419, r * 21), cv::Scalar(204, 204, 204), 1);
+            }
+            const std::vector<std::array<std::string, 3>> c_rows = {
+                {"CODE", "VALUE", "UNIT"},
+                {"ALT", "25.6", "U/L"},
+                {"TBIL", "11.2", "umol"},
+                {"DBIL", "3.3", "umol"},
+                {"ALB", "35.1", "g/L"},
+                {"GGT", "14.3", "U/L"},
+                {"AST", "16.3", "U/L"},
+                {"LDH", "167", "IU/L"},
+                {"ADA", "12.6", "U/L"},
+                {"TP", "58.9", "g/L"},
+            };
+            for (size_t r = 0; r < c_rows.size(); ++r) {
+                const int y = static_cast<int>(r) * 21 + 15;
+                cv::putText(compact, c_rows[r][0], cv::Point(16, y), cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(0, 0, 0), 1, cv::LINE_AA);
+                cv::putText(compact, c_rows[r][1], cv::Point(150, y), cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(0, 0, 0), 1, cv::LINE_AA);
+                cv::putText(compact, c_rows[r][2], cv::Point(290, y), cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(0, 0, 0), 1, cv::LINE_AA);
+            }
+            std::vector<uint8_t> compact_png;
+            cv::imencode(".png", compact, compact_png);
+            const OcrResult cres = engine->Recognize({compact_png.data(), compact_png.size(), "compact_tbl.png", false});
+            EXPECT_TRUE(cres.success);
+            EXPECT_TRUE(cres.full_text.find("ALT\t25.6\tU/L") != std::string::npos);
+            EXPECT_TRUE(cres.full_text.find("LDH\t167\tIU/L") != std::string::npos);
+
+            // Slightly tilted (2 deg) wired table below prose text
+            cv::Mat tilted_base(460, 620, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::putText(tilted_base, "Summary table report", cv::Point(80, 45), cv::FONT_HERSHEY_SIMPLEX, 0.85, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::rectangle(tilted_base, cv::Rect(80, 80, 460, 300), cv::Scalar(30, 30, 30), 2);
+            cv::line(tilted_base, cv::Point(240, 80), cv::Point(240, 380), cv::Scalar(30, 30, 30), 2);
+            cv::line(tilted_base, cv::Point(390, 80), cv::Point(390, 380), cv::Scalar(30, 30, 30), 2);
+            for (int r = 1; r < 5; ++r) {
+                cv::line(tilted_base, cv::Point(80, 80 + r * 60), cv::Point(540, 80 + r * 60), cv::Scalar(30, 30, 30), 2);
+            }
+            const std::vector<std::array<std::string, 3>> t_rows = {
+                {"Group", "Count", "Ratio"},
+                {"Alpha", "12", "25%"},
+                {"Beta", "18", "35%"},
+                {"Gamma", "10", "20%"},
+                {"Total", "40", "100%"},
+            };
+            for (size_t r = 0; r < t_rows.size(); ++r) {
+                const int y = 80 + static_cast<int>(r) * 60 + 38;
+                cv::putText(tilted_base, t_rows[r][0], cv::Point(100, y), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                cv::putText(tilted_base, t_rows[r][1], cv::Point(270, y), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                cv::putText(tilted_base, t_rows[r][2], cv::Point(420, y), cv::FONT_HERSHEY_SIMPLEX, 0.75, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            }
+            const cv::Mat rot_m = cv::getRotationMatrix2D(cv::Point2f(310.0f, 230.0f), 1.8, 1.0);
+            cv::Mat tilted_img;
+            cv::warpAffine(tilted_base, tilted_img, rot_m, tilted_base.size(), cv::INTER_CUBIC, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255));
+            std::vector<uint8_t> tilted_png;
+            cv::imencode(".png", tilted_img, tilted_png);
+            const OcrResult tres = engine->Recognize({tilted_png.data(), tilted_png.size(), "tilted_tbl.png", false});
+            EXPECT_TRUE(tres.success);
+            EXPECT_TRUE(tres.full_text.find("Alpha\t12\t25%") != std::string::npos);
+            EXPECT_TRUE(tres.full_text.find("Total\t40\t100%") != std::string::npos);
+
+            // Borderless table with compact multi-column layout and right-aligned wrapped remark
+            cv::Mat borderless(340, 680, CV_8UC3, cv::Scalar(255, 255, 255));
+            cv::putText(borderless, "ID", cv::Point(25, 45), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(borderless, "City", cv::Point(110, 45), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(borderless, "Age", cv::Point(225, 45), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(borderless, "Flag", cv::Point(295, 45), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::putText(borderless, "Remarks", cv::Point(380, 45), cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            cv::line(borderless, cv::Point(20, 56), cv::Point(650, 56), cv::Scalar(0, 0, 0), 2);
+            const char* ids[] = {"C-01", "C-02", "C-03", "C-04", "C-05"};
+            const char* cities[] = {"Boston", "Denver", "Austin", "Seattle", "Miami"};
+            const char* ages[] = {"12", "18", "24", "31", "45"};
+            const char* flags[] = {"Yes", "No", "Yes", "Yes", "No"};
+            const char* notes[] = {"Primary case", "Followup one", "No fever", "Stable case", "Cleared"};
+            for (int r = 0; r < 5; ++r) {
+                const int y = 90 + r * 50;
+                cv::putText(borderless, ids[r], cv::Point(25, y), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                cv::putText(borderless, cities[r], cv::Point(110, y), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                cv::putText(borderless, ages[r], cv::Point(225, y), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                cv::putText(borderless, flags[r], cv::Point(295, y), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+                cv::putText(borderless, notes[r], cv::Point(380, y), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            }
+            cv::putText(borderless, "Continued", cv::Point(380, 118), cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+            std::vector<uint8_t> borderless_png;
+            cv::imencode(".png", borderless, borderless_png);
+            const OcrResult bres = engine->Recognize({borderless_png.data(), borderless_png.size(), "borderless.png", false});
+            EXPECT_TRUE(bres.success);
+            EXPECT_TRUE(bres.full_text.find("\n    ") != std::string::npos);
+            EXPECT_TRUE(bres.full_text.find("Continued") != std::string::npos);
         }
 
         // Enhanced 360-deg auto_rotate mode

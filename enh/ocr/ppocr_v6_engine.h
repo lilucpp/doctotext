@@ -73,12 +73,12 @@ private:
         float conf = 0.0f;
     };
 
-    void ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
+    bool ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
                                    int limit_side,
                                    std::vector<OcrBox>& boxes,
                                    double& total_det_ms,
                                    double& rec_probe_ms);
-    void ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
+    bool ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
                                    int limit_side,
                                    std::vector<OcrBox>& boxes,
                                    std::vector<size_t>& box_row_ids,
