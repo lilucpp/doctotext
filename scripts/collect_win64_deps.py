@@ -13,6 +13,7 @@ SYSTEM_DLLS = {
     "advapi32.dll", "bcrypt.dll", "cfgmgr32.dll", "comctl32.dll", "comdlg32.dll",
     "crypt32.dll", "cryptnet.dll", "gdi32.dll", "imm32.dll", "iphlpapi.dll",
     "kernel32.dll", "kernelbase.dll", "mpr.dll", "msvcrt.dll", "msvcp140.dll",
+    "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "concrt140.dll",
     "ncrypt.dll", "netapi32.dll", "normaliz.dll", "ntdll.dll", "ole32.dll",
     "oleaut32.dll", "propsys.dll", "psapi.dll", "rpcrt4.dll", "rsaenh.dll",
     "secur32.dll", "setupapi.dll", "shcore.dll", "shell32.dll", "shlwapi.dll",
