@@ -167,6 +167,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract Release Notes from ChangeLog
+        run: >-
+          python3 scripts/extract_release_notes.py
+          --tag "${{ github.ref_name }}"
+          --repo "${{ github.repository }}"
+          --output /tmp/release_notes.md
+
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -179,4 +191,5 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/*.zip
-          generate_release_notes: true
+          body_path: /tmp/release_notes.md
+          generate_release_notes: false
