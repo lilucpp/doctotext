@@ -62,14 +62,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Build doctotext in Ubuntu 20.04 Container (glibc 2.31)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libxml2-dev zlib1g-dev doxygen
-
-      - name: Build doctotext
-        run: |
-          RUN_TESTS=0 make -j4
+          docker run --rm \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "$(pwd):/work" \
+            -w /work \
+            ubuntu:20.04 bash -ec '
+              set -euo pipefail
+              apt-get update -qq
+              apt-get install -y -qq build-essential pkg-config libxml2-dev zlib1g-dev doxygen curl unzip ca-certificates
+              RUN_TESTS=0 make -j4
+              chown -R "${HOST_UID}:${HOST_GID}" build 3rdparty src version.h doc || true
+            '
 
       - name: Package artifacts
         run: |
@@ -88,15 +95,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Build doctotext (32-bit) in Ubuntu 20.04 Container
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config gcc-multilib g++-multilib libxml2-dev:i386 zlib1g-dev:i386 doxygen
-
-      - name: Build doctotext (32-bit)
-        run: |
-          RUN_TESTS=0 ARCH=x86-linux make -j4
+          docker run --rm \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "$(pwd):/work" \
+            -w /work \
+            ubuntu:20.04 bash -ec '
+              set -euo pipefail
+              dpkg --add-architecture i386
+              apt-get update -qq
+              apt-get install -y -qq build-essential pkg-config gcc-multilib g++-multilib libxml2-dev:i386 zlib1g-dev:i386 doxygen curl unzip ca-certificates
+              RUN_TESTS=0 ARCH=x86-linux make -j4
+              chown -R "${HOST_UID}:${HOST_GID}" build 3rdparty src version.h doc || true
+            '
 
       - name: Package artifacts
         run: |
@@ -115,54 +129,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system dependencies
+      - name: Build doctotext (arm64) in Ubuntu 20.04 Container
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential autoconf automake autotools-dev libtool libtool-bin pkg-config cmake doxygen \
-            libxml2-dev zlib1g-dev libmimetic-dev libhtmlcxx-dev libgsf-1-dev libglib2.0-dev
-
-      - name: Build ARM64 third-party libraries (wv2 & libcharsetdetect)
-        run: |
-          # 1. libcharsetdetect
-          git clone --depth 1 https://github.com/batterseapower/libcharsetdetect.git /tmp/libcharsetdetect
-          sed -i 's/defined(__x86_64__)/defined(__x86_64__) || defined(__aarch64__) || defined(__arm64__)/g' /tmp/libcharsetdetect/nspr-emu/prcpucfg_linux.h
-          cd /tmp/libcharsetdetect
-          cmake -B build -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-          cmake --build build -j4
-          cd -
-          mkdir -p 3rdparty/libcharsetdetect/include 3rdparty/libcharsetdetect/lib
-          cp /tmp/libcharsetdetect/charsetdetect.h 3rdparty/libcharsetdetect/include/
-          find /tmp/libcharsetdetect -name "libcharsetdetect.*" -exec cp -a {} 3rdparty/libcharsetdetect/lib/ \;
-          touch 3rdparty/libcharsetdetect
-
-          # 2. wv2
-          git clone --depth 1 https://github.com/TidyHuang/WV2.git /tmp/wv2
-          cd /tmp/wv2
-          chmod +x configure
-          cp -f /usr/share/misc/config.guess config.guess || true
-          cp -f /usr/share/misc/config.sub config.sub || true
-          sed -i 's/x86_64:Linux:\*:\*)/x86_64:Linux:\*:\* | aarch64:Linux:\*:\* | arm64:Linux:\*:\*)/g' config.guess || true
-          sed -i 's/i\*86 | x86_64)/i*86 | x86_64 | aarch64 | arm64)/g' config.sub || true
-          sed -i 's/| x86-\* | x86_64-\*/| x86-* | x86_64-* | aarch64-* | arm64-*/g' config.sub || true
-          ./configure --enable-static --disable-shared CFLAGS="-fPIC" CXXFLAGS="-fPIC"
-          make -j4
-          cd -
-          mkdir -p 3rdparty/wv2/include/wv2 3rdparty/wv2/lib
-          cp -r /tmp/wv2/src/wv2/* 3rdparty/wv2/include/wv2/ || cp -r /tmp/wv2/src/*.h 3rdparty/wv2/include/wv2/ || true
-          cp /tmp/wv2/src/.libs/libwv2.a 3rdparty/wv2/lib/
-          # pull private headers from release mirror
-          curl -s -f -L https://github.com/lilucpp/doctotext/releases/download/v3rdparty-deps/wv2-0.2.3_patched_4-private_headers.tar.bz2 | tar -xj --strip-components=1 -C 3rdparty/wv2/include/wv2/ || true
-          touch 3rdparty/wv2
-
-          # 3. System-provided mimetic and htmlcxx
-          mkdir -p 3rdparty/mimetic/include 3rdparty/mimetic/lib
-          touch 3rdparty/mimetic
-          mkdir -p 3rdparty/htmlcxx/include 3rdparty/htmlcxx/lib
-          touch 3rdparty/htmlcxx
-
-      - name: Build doctotext
-        run: |
-          RUN_TESTS=0 ARCH=aarch64-linux make -j4
+          chmod +x scripts/build_3rdparty_arm64.sh
+          docker run --rm \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "$(pwd):/work" \
+            -w /work \
+            ubuntu:20.04 bash -ec '
+              set -euo pipefail
+              apt-get update -qq
+              apt-get install -y -qq build-essential autoconf automake autotools-dev libtool libtool-bin \
+                pkg-config cmake doxygen git curl unzip ca-certificates \
+                libxml2-dev zlib1g-dev libmimetic-dev libhtmlcxx-dev libgsf-1-dev libglib2.0-dev
+              JOBS=4 ./scripts/build_3rdparty_arm64.sh
+              RUN_TESTS=0 ARCH=aarch64-linux make -j4
+              chown -R "${HOST_UID}:${HOST_GID}" build 3rdparty src version.h doc || true
+            '
 
       - name: Package artifacts
         run: |

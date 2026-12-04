@@ -32,6 +32,10 @@ enh/
   - 多行表格场景下，同排宽间距单元格自动以 `\t` 分隔，单行宽松句式保持空格拼接；
   - 默认内置三档图片过滤，避免文档内装饰小图标、分割线或空白占位图产生无效推理与噪声。
 
+### 预编译发行包运行环境要求
+- **Linux (`x86_64` / `arm64`)**：要求 `glibc >= 2.31`（兼容 **Ubuntu 20.04+**、Debian 11+、RHEL/AlmaLinux/Rocky 9+ 等主流发行版），包内通过 `$ORIGIN/lib` 自带非基础共享库，无需安装 Python 或系统 OpenCV/ONNX Runtime。
+- **Windows (`x64`)**：要求 64 位 **Windows 10 / 11 / Server 2016+**（理论 API 最低下限为 Windows 8 / Server 2012），系统需具备 **Microsoft Visual C++ 2015–2022 (x64) Redistributable**（ONNX Runtime 1.20.0 依赖）。暂不支持 Windows 7 与 32 位系统。
+
 ---
 
 ## 2. 编译、测试与打包
@@ -45,10 +49,10 @@ RUN_TESTS=0 make -j4
 # 2. 自动拉取预编译极简静态 OpenCV 与 ONNX Runtime（linux-x86_64）
 python3 scripts/fetch_enh_deps.py --platform linux-x86_64
 
-# 3. 编译 enh 与测试集，并运行 CTest（共 11 项单测与 CLI 集成测试）
+# 3. 编译 enh 与测试集，并运行 CTest（共 12 项单测与 CLI 集成测试）
 cmake -S enh -B enh/build_test -DCMAKE_BUILD_TYPE=Debug -DBUILD_ENH_TESTS=ON
 cmake --build enh/build_test -j4
-ctest --test-dir enh/build_test --output-on-failure
+(cd enh/build_test && ctest --output-on-failure)
 ```
 
 ### 2.2 一键生成自包含分发包

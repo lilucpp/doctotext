@@ -38,6 +38,64 @@ BASE_LIB_PREFIXES = (
 
 LDD_ARROW_RE = re.compile(r"^\s*(\S+)\s+=>\s+(\S+)\s+\(0x[0-9a-fA-F]+\)")
 LDD_NOT_FOUND_RE = re.compile(r"^\s*(\S+)\s+=>\s+not found")
+SYMBOL_VER_RE = re.compile(r"\*UND\*.*?\b(GLIBC|GLIBCXX|CXXABI)_([0-9]+(?:\.[0-9]+)+)\b")
+
+
+def parse_ver_tuple(ver_str: str) -> tuple[int, ...]:
+    """Parse dot-separated version string into an integer tuple."""
+    parts = ver_str.strip().split(".")
+    if not parts or any(not p.isdigit() for p in parts):
+        raise RuntimeError(f"Invalid symbol version string '{ver_str}' (expected dot-separated integers)")
+    return tuple(int(part) for part in parts)
+
+
+def verify_abi_ceiling(
+    target_dir: str,
+    lib_dir: str,
+    max_glibc: str | None,
+    max_glibcxx: str | None,
+    max_cxxabi: str | None = None,
+) -> None:
+    """Verify no shipped ELF binary requires GLIBC/GLIBCXX/CXXABI symbols above the target floor."""
+    ceilings = {
+        kind: (ver, parse_ver_tuple(ver))
+        for kind, ver in (("GLIBC", max_glibc), ("GLIBCXX", max_glibcxx), ("CXXABI", max_cxxabi))
+        if ver
+    }
+    if not ceilings:
+        return
+    objdump_bin = shutil.which("objdump")
+    if not objdump_bin:
+        raise RuntimeError("objdump is required for ABI ceiling verification (--max-glibc/--max-glibcxx/--max-cxxabi)")
+
+    violations: list[str] = []
+
+    for elf_path in iter_elf_targets(target_dir, os.path.realpath(lib_dir)):
+        proc = subprocess.run(
+            [objdump_bin, "-T", elf_path],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"objdump -T failed for {elf_path}: {proc.stderr.strip()}")
+        max_found: dict[str, tuple[int, ...]] = {}
+        for line in proc.stdout.splitlines():
+            m = SYMBOL_VER_RE.search(line)
+            if not m:
+                continue
+            kind, ver_str = m.group(1), m.group(2)
+            ver_t = parse_ver_tuple(ver_str)
+            if kind not in max_found or ver_t > max_found[kind]:
+                max_found[kind] = ver_t
+
+        for kind, (limit_str, limit_t) in ceilings.items():
+            if kind in max_found and max_found[kind] > limit_t:
+                found_s = ".".join(str(x) for x in max_found[kind])
+                violations.append(f"{os.path.basename(elf_path)} requires {kind}_{found_s} (> {limit_str})")
+
+    if violations:
+        raise RuntimeError("ABI ceiling check failed:\n  " + "\n  ".join(violations))
 
 
 def is_elf_file(path: str) -> bool:
@@ -147,10 +205,28 @@ def main() -> int:
         required=True,
         help="Library directory inside the staging root where deps are placed",
     )
+    parser.add_argument(
+        "--max-glibc",
+        default=None,
+        help="Optional maximum allowed GLIBC version (e.g. 2.31)",
+    )
+    parser.add_argument(
+        "--max-glibcxx",
+        default=None,
+        help="Optional maximum allowed GLIBCXX version (e.g. 3.4.28)",
+    )
+    parser.add_argument(
+        "--max-cxxabi",
+        default=None,
+        help="Optional maximum allowed CXXABI version (e.g. 1.3.12)",
+    )
     args = parser.parse_args()
 
     try:
         copied = collect_deps(args.target_dir, args.lib_dir)
+        verify_abi_ceiling(
+            args.target_dir, args.lib_dir, args.max_glibc, args.max_glibcxx, args.max_cxxabi
+        )
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -158,6 +234,12 @@ def main() -> int:
     print(f"Collected {len(copied)} transitive shared library dependency(ies):")
     for item in copied:
         print(f"  {item}")
+    if args.max_glibc or args.max_glibcxx or args.max_cxxabi:
+        print(
+            f"ABI ceiling check passed (max-glibc={args.max_glibc or 'any'}, "
+            f"max-glibcxx={args.max_glibcxx or 'any'}, "
+            f"max-cxxabi={args.max_cxxabi or 'any'})."
+        )
     return 0
 
 

@@ -109,8 +109,10 @@ find_path(ONNXRUNTIME_INCLUDE_DIR
         "${ONNXRUNTIME_ROOT}/include/onnxruntime/core/session"
         /usr/local/include/onnxruntime
         /usr/include/onnxruntime
-    REQUIRED
 )
+if(NOT ONNXRUNTIME_INCLUDE_DIR)
+    message(FATAL_ERROR "ONNX Runtime include directory (onnxruntime_cxx_api.h) not found under ${ONNXRUNTIME_ROOT}")
+endif()
 
 find_library(ONNXRUNTIME_LIBRARY
     NAMES onnxruntime
@@ -118,8 +120,10 @@ find_library(ONNXRUNTIME_LIBRARY
         "${ONNXRUNTIME_ROOT}/lib"
         /usr/local/lib
         /usr/lib
-    REQUIRED
 )
+if(NOT ONNXRUNTIME_LIBRARY)
+    message(FATAL_ERROR "ONNX Runtime library (onnxruntime) not found under ${ONNXRUNTIME_ROOT}")
+endif()
 message(STATUS "[ONNXRuntime] Include: ${ONNXRUNTIME_INCLUDE_DIR}")
 message(STATUS "[ONNXRuntime] Library: ${ONNXRUNTIME_LIBRARY}")
 
@@ -130,15 +134,16 @@ if(WIN32)
     find_library(DOCTOTEXT_CORE_LIBRARY
         NAMES doctotext libdoctotext.a libdoctotext.dll.a
         PATHS "${DOCTOTEXT_BUILD_DIR}" "${DOCTOTEXT_SRC_DIR}"
-        REQUIRED
     )
 else()
     find_library(DOCTOTEXT_CORE_LIBRARY
         NAMES doctotext
         PATHS "${DOCTOTEXT_BUILD_DIR}" "${DOCTOTEXT_SRC_DIR}"
         NO_DEFAULT_PATH
-        REQUIRED
     )
+endif()
+if(NOT DOCTOTEXT_CORE_LIBRARY)
+    message(FATAL_ERROR "DocToText core library not found in ${DOCTOTEXT_BUILD_DIR} or ${DOCTOTEXT_SRC_DIR}")
 endif()
 message(STATUS "[DocToText] Core library: ${DOCTOTEXT_CORE_LIBRARY}")
 

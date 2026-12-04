@@ -81,9 +81,17 @@ ORT_LIB_DIR="${ONNXRUNTIME_ROOT:-${PROJECT_ROOT}/enh/third_party/onnxruntime/${P
 cp -P "${ORT_LIB_DIR}"/libonnxruntime*.so* "${STAGE_DIR}/lib/"
 
 # Collect non-base transitive shared library dependencies (e.g. libxml2, libicu*, liblzma)
-python3 "${PROJECT_ROOT}/scripts/collect_linux_deps.py" \
-    --target-dir "${STAGE_DIR}" \
-    --lib-dir "${STAGE_DIR}/lib"
+COLLECT_ARGS=(--target-dir "${STAGE_DIR}" --lib-dir "${STAGE_DIR}/lib")
+if [[ -n "${MAX_GLIBC_VERSION:-}" ]]; then
+    COLLECT_ARGS+=(--max-glibc "${MAX_GLIBC_VERSION}")
+fi
+if [[ -n "${MAX_GLIBCXX_VERSION:-}" ]]; then
+    COLLECT_ARGS+=(--max-glibcxx "${MAX_GLIBCXX_VERSION}")
+fi
+if [[ -n "${MAX_CXXABI_VERSION:-}" ]]; then
+    COLLECT_ARGS+=(--max-cxxabi "${MAX_CXXABI_VERSION}")
+fi
+python3 "${PROJECT_ROOT}/scripts/collect_linux_deps.py" "${COLLECT_ARGS[@]}"
 
 chmod u+w "${STAGE_DIR}/lib/"*.so* 2>/dev/null || true
 strip "${STAGE_DIR}/lib/"*.so* 2>/dev/null || true
