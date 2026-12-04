@@ -338,6 +338,13 @@ void parse_with_status(const char* path)
 
 ---
 
+## 预编译发行包运行环境要求
+
+- **Linux（`x86_64` / `arm64` / `x86`）**：基于 **Ubuntu 20.04** 容器环境构建并通过 ABI 上限门禁（`GLIBC <= 2.31`、`GLIBCXX <= 3.4.28`、`CXXABI <= 1.3.12`），要求目标系统具备 `GLIBC >= 2.31`、`GLIBCXX >= 3.4.28`、`CXXABI >= 1.3.12`（兼容 **Ubuntu 20.04+**、Debian 11+、RHEL/AlmaLinux/Rocky 9+ 等主流发行版）。`doctotext-enh` 已通过 `$ORIGIN/lib` 自带非基础共享库。
+- **Windows**：基础版 `doctotext` 提供 64 位（`win64`）与 32 位（`win32`）构建；增强版 `doctotext-enh`（`x64`）要求 **64 位 Windows 10 / 11 / Server 2016+**（理论 API 最低下限为 Windows 8 / Server 2012），且需系统已安装 **Microsoft Visual C++ 2015–2022 (x64) Redistributable**（ONNX Runtime 1.20.0 依赖；暂不支持 Windows 7 与 32 位系统）。
+
+---
+
 ## 从源码编译
 
 ### Linux (Ubuntu / Debian)

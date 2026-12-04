@@ -339,6 +339,13 @@ void parse_with_status(const char* path)
 
 ---
 
+## Prebuilt Binary Runtime Requirements
+
+- **Linux (`x86_64` / `arm64` / `x86`)**: Built inside **Ubuntu 20.04** containers and gated on ABI ceilings (`GLIBC <= 2.31`, `GLIBCXX <= 3.4.28`, `CXXABI <= 1.3.12`), requiring target systems with `GLIBC >= 2.31`, `GLIBCXX >= 3.4.28`, and `CXXABI >= 1.3.12` (compatible with **Ubuntu 20.04+**, Debian 11+, RHEL/AlmaLinux/Rocky 9+). Non-base shared libraries are bundled via `$ORIGIN/lib` for `doctotext-enh`.
+- **Windows**: Core `doctotext` binaries support 64-bit (`win64`) and 32-bit (`win32`) Windows; `doctotext-enh` (`x64`) requires **64-bit Windows 10 / 11 / Server 2016+** (API floor: Windows 8 / Server 2012) with **Microsoft Visual C++ 2015–2022 (x64) Redistributable** (required by ONNX Runtime 1.20.0; Windows 7 and 32-bit Windows are not supported for `doctotext-enh`).
+
+---
+
 ## Building from Source
 
 ### Linux (Ubuntu / Debian)

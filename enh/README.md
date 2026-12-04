@@ -33,7 +33,7 @@ enh/
   - 默认内置三档图片过滤，避免文档内装饰小图标、分割线或空白占位图产生无效推理与噪声。
 
 ### 预编译发行包运行环境要求
-- **Linux (`x86_64` / `arm64`)**：要求 `glibc >= 2.31`（兼容 **Ubuntu 20.04+**、Debian 11+、RHEL/AlmaLinux/Rocky 9+ 等主流发行版），包内通过 `$ORIGIN/lib` 自带非基础共享库，无需安装 Python 或系统 OpenCV/ONNX Runtime。
+- **Linux (`x86_64` / `arm64`)**：在 **Ubuntu 20.04** 容器环境编译并通过 ABI 上限门禁（要求宿主运行库 `GLIBC >= 2.31`、`GLIBCXX >= 3.4.28`、`CXXABI >= 1.3.12`），兼容 **Ubuntu 20.04+**、Debian 11+、RHEL/AlmaLinux/Rocky 9+ 等主流发行版；包内通过 `$ORIGIN/lib` 自带非基础共享库，无需安装 Python 或系统 OpenCV/ONNX Runtime。
 - **Windows (`x64`)**：要求 64 位 **Windows 10 / 11 / Server 2016+**（理论 API 最低下限为 Windows 8 / Server 2012），系统需具备 **Microsoft Visual C++ 2015–2022 (x64) Redistributable**（ONNX Runtime 1.20.0 依赖）。暂不支持 Windows 7 与 32 位系统。
 
 ---

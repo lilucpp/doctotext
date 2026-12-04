@@ -22,7 +22,7 @@ That is **`doctotext-enh`** (`enh/main_enh.cpp`), now available in **v5.1.7** as
 
 ## Quick Start
 
-Download the prebuilt archive from [GitHub Releases (`v5.1.7`)](https://github.com/lilucpp/doctotext/releases/tag/v5.1.7) and run directly:
+Download the prebuilt archive from [GitHub Releases (`v5.1.7`)](https://github.com/lilucpp/doctotext/releases/tag/v5.1.7) (**Linux x86_64 / ARM64**: built on Ubuntu 20.04 with `GLIBC >= 2.31`, `GLIBCXX >= 3.4.28`, `CXXABI >= 1.3.12`, supporting Ubuntu 20.04+; **Windows x64**: 64-bit Windows 10 / 11 / Server 2016+ with VC++ 2015–2022 x64 Redistributable) and run directly:
 
 ```bash
 # Extract text + OCR scanned PDFs / embedded Office images

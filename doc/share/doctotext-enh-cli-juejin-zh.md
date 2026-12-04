@@ -30,7 +30,7 @@
 
 ## 快速上手
 
-从 [GitHub Releases (`v5.1.7`)](https://github.com/lilucpp/doctotext/releases/tag/v5.1.7) 下载对应平台包（支持 Linux x86_64 / ARM64 与 Windows x64），解压即可运行：
+从 [GitHub Releases (`v5.1.7`)](https://github.com/lilucpp/doctotext/releases/tag/v5.1.7) 下载对应平台包（支持 **Linux x86_64 / ARM64**：基于 Ubuntu 20.04 构建，要求 `GLIBC >= 2.31`、`GLIBCXX >= 3.4.28`、`CXXABI >= 1.3.12`，兼容 Ubuntu 20.04+；**Windows x64**：支持 64 位 Windows 10 / 11 / Server 2016+，需 VC++ 2015–2022 x64 运行库），解压即可运行：
 
 ```bash
 # 1. 文档 + 扫描 PDF + 内嵌图片 OCR 一步抽取
