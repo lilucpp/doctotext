@@ -6,15 +6,17 @@
 [![Build and Release](https://github.com/lilucpp/doctotext/actions/workflows/build.yml/badge.svg)](https://github.com/lilucpp/doctotext/actions/workflows/build.yml)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](COPYING.GPL)
 
-DocToText-Enhanced（简称 DocToText-enh / DocToText 增强版）是基于 SILVERCODERS DocToText 的持续维护与增强版本。纯 C/C++ 实现，不依赖 JVM 或 Python 运行时，支持从 DOC/DOCX/XLS/XLSB/XLSX/PPT/PPTX、PDF、ODF、iWork、RTF/HTML/EML、常见图片及多编码文本中提取正文、批注与元数据。
+DocToText-Enhanced（简称 DocToText-enh / DocToText 增强版）是基于 SILVERCODERS DocToText 的持续维护与增强版本。纯 C/C++ 实现，不依赖 JVM 或 Python 运行时，支持从 DOC/DOCX/XLS/XLSB/XLSX/PPT/PPTX、PDF、ODF、iWork、RTF/HTML/EML、常见图片及多编码文本中提取正文、批注与元数据。项目同时提供极轻量零重依赖的**核心库（`libdoctotext` / `doctotext`）**以及开箱即用内置离线 **PP-OCRv6** 的独立增强命令行工具 **`doctotext-enh`**（[详见 `enh/README.md`](enh/README.md)）。
 
-相比原版（SILVERCODERS 0.2.x / lithiumFlower）的主要增强：改进 PDF 多栏阅读顺序与公式排版，支持提取 PDF 内嵌附件、批注和表单；新增文档内嵌图片与纯扫描 PDF 的 OCR 回调接口，并自动跳过双层 PDF 背景底图；支持 Office、PDF 等文档的多层递归嵌套解析与安全限制；补全老版 Office、流程图图形文本、新版苹果 iWork（13/18+）及部分加密文档的解析支持；提供文件格式嗅探与字符编码识别 C 接口，并配套本地文档对比预览工作台。
+相比原版（SILVERCODERS 0.2.x / lithiumFlower）的主要增强：改进 PDF 多栏阅读顺序与公式排版，支持提取 PDF 内嵌附件、批注和表单；核心库提供解耦的图片 OCR 回调接口并自动跳过双层 PDF 背景底图；新增开箱即用的 **`doctotext-enh`** 离线 OCR CLI（内置 PP-OCRv6 `tiny` 模型，支持懒加载、三级噪点/小图标过滤、EXIF 与 `--ocr-auto-rotate` 360° 旋转纠偏、XY-Cut 多栏/表格版面重构、多页 TIFF 与动图 GIF 抽取）；支持 Office、PDF 等文档的多层递归嵌套解析与安全限制；补全老版 Office、流程图图形文本、新版苹果 iWork（13/18+）及部分加密文档的解析支持；提供文件格式嗅探与字符编码识别 C 接口，并配套本地文档对比预览工作台。
 
 ---
 
 ## 架构与核心设计
 
-- 解耦的图片识别回调：库本身不内置任何 OCR 模型，而是通过图片解析回调将独立图片或文档内嵌图片的原始字节透传给调用方（可对接 PaddleOCR、ONNX Runtime、Tesseract 或视觉模型），识别结果按原位拼回正文；针对 PDF 支持双层文字去重与扫描件兜底。
+- 核心库回调解耦 + 增强 CLI 开箱即用离线 OCR：
+  - 核心库（`libdoctotext` / `doctotext`）不内置 OCR 引擎，通过图片解析回调将独立图片或文档内嵌图片的原始字节透传给调用方（可对接 PaddleOCR、ONNX Runtime、Tesseract 或视觉模型），识别结果按原位拼回正文；针对 PDF 支持双层文字去重与扫描件兜底。
+  - 独立增强命令行工具 **`doctotext-enh`**（`enh/main_enh.cpp`，详见 [enh/README.md](enh/README.md)）内置 **PP-OCRv6**（ONNX Runtime + 轻量静态 OpenCV + `stb_image`，随包内置约 6.1 MB `tiny` 模型），支持 `LazyOcrContext` 懒加载（纯文本文档零推理开销）、三级小图标/纯色图预过滤、EXIF 矫正与 360° 旋转恢复（`--ocr-auto-rotate`）、表格与 XY-Cut 多栏阅读序重构，并可通过 `model.ini`、`--ocr-profile`（`tiny`/`medium`/`high`）、`--ocr-models` 或 `DOCTOTEXT_OCR_MODELS` 热切换模型。
 - 统一多格式解析管道：整合老版二进制 Office、OpenXML、ODF、PDF、iWork 等原生解析器，并结合字符编码自动探测层，统一输出 UTF-8 文本与元数据（支持 UTF-8、GBK/GB18030、UTF-16LE 等）。
 - C 接口优先：推荐使用 doctotext_c_api.h 提供的标准 C 接口（Windows 32 位为 __cdecl），规避不同编译器之间的 C++ ABI 与标准库布局差异，便于 MSVC、Python、Go、Rust、C# 等直接调用。
 - 便携式目录分发：Linux 下可执行文件与共享库已配置 $ORIGIN 运行路径，直接按同级目录加载依赖库；Windows 按同级目录加载 DLL，无需 root 安装或配置 LD_LIBRARY_PATH。
@@ -36,6 +38,7 @@ DocToText 最初由 SILVERCODERS 开源（2006–2013），后由 lithiumFlower 
 | 纯扫描 PDF 兜底识别 | 返回空白 | 返回空白 | 自动扫描页面图像并派发至用户回调 |
 | 加密文档检测与状态码 | 仅报错 | 仅报错 | 支持默认密钥 Office 与空密码 PDF 自动解密，并返回明确加密状态码 |
 | 独立图片格式识别 | 不支持 | 不支持 | 支持识别 PNG、JPG、WebP、BMP、TIFF、GIF 并交由用户回调解析 |
+| 内置离线 OCR CLI（`doctotext-enh`） | 无 | 无 | 自包含 PP-OCRv6 CLI，支持懒加载、噪点过滤、EXIF/360° 纠偏、表格与 XY-Cut 多栏重排、多页 TIFF/GIF |
 | 文件格式探测与 HTML 片段 | 仅后缀或完整网页 | 偏好后缀判断 | 支持文件头特征快速识别、压缩包类型识别及无头 HTML 片段解析 |
 | 字符编码探测 C 接口 | 仅内部使用 | 仅内部使用 | 对外导出字符编码探测 C 接口 |
 | 跨编译器 C ABI 稳定性 | 易出现 ABI 兼容问题 | 仅基础封装 | 提供稳定的纯 C 接口与独立动态库 |
@@ -67,10 +70,11 @@ DocToText 最初由 SILVERCODERS 开源（2006–2013），后由 lithiumFlower 
 
 > 说明：图片解析与开关控制如何工作？
 >
-> DocToText 不内置 OCR 或图像识别能力；独立图片、文档内图片与嵌入文件三者互相独立控制：
-> - 独立图片文件（DOCTOTEXT_PARSER_IMAGE）：只需通过 doctotext_extractor_params_set_image_parser_callback()（C 接口）或 PlainTextExtractor::setImageParserCallback()（C++ 接口）设置图片回调并自行实现图片解析/OCR 逻辑即可；未设置回调时返回错误（DOCTOTEXT_STATUS_ERROR）。
-> - 文档内图片（parse_document_images，默认 false/0）：解析 DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/PDF（含嵌套对象）时，如需把文档里的插图/扫描页也送入回调，需显式开启 doctotext_extractor_params_set_parse_document_images(params, 1)（C 接口）、setParseDocumentImages(true)（C++ 接口）或 --parse-doc-images（CLI）。
-> - 嵌入文件/对象（parse_embedded_files，默认 true/1）：通过 doctotext_extractor_params_set_parse_embedded_files() / setParseEmbeddedFiles() / --no-parse-embedded 单独控制。
+> - **核心库 `libdoctotext` / `doctotext`**：不内置 OCR 引擎；独立图片、文档内图片与嵌入文件三者互相独立控制（`parse_document_images` 默认关闭）。
+> - 独立图片文件（`DOCTOTEXT_PARSER_IMAGE`）：通过 `doctotext_extractor_params_set_image_parser_callback()`（C 接口）或 `PlainTextExtractor::setImageParserCallback()`（C++ 接口）设置图片回调并自行实现解析/OCR 逻辑即可；未设置回调时返回错误（`DOCTOTEXT_STATUS_ERROR`）。
+> - 文档内图片（`parse_document_images`，默认 `false`/`0`）：解析 DOC/DOCX/XLS/XLSX/PPT/PPTX/ODF/PDF（含嵌套对象）时，如需把文档里的插图/扫描页也送入回调，需显式开启 `doctotext_extractor_params_set_parse_document_images(params, 1)`（C 接口）、`setParseDocumentImages(true)`（C++ 接口）或 `--parse-doc-images`（核心 CLI）。
+> - 嵌入文件/对象（`parse_embedded_files`，默认 `true`/`1`）：通过 `doctotext_extractor_params_set_parse_embedded_files()` / `setParseEmbeddedFiles()` / `--no-parse-embedded` 单独控制。
+> - **增强版 CLI（`doctotext-enh`）**：默认同时开启嵌入文档与内嵌图片解析并挂载内置 PP-OCRv6 离线识别（可用 `--no-ocr` 彻底关闭 OCR，或用 `--ocr-tag` 以 `[图片文字: ...]` 标记识别来源）。
 
 ### 纯文本、编程源码与数据（显式 --txt / DOCTOTEXT_PARSER_TXT）
 
@@ -319,6 +323,7 @@ void parse_with_status(const char* path)
 
 ### 9. 命令行工具使用 (CLI)
 
+**核心轻量 CLI（`doctotext`，无内置 OCR 运行时）：**
 ```bash
 # 提取文档正文至标准输出
 ./build/doctotext sample.docx
@@ -334,6 +339,20 @@ void parse_with_status(const char* path)
 
 # Unix 管道组合处理
 ./build/doctotext report.doc | grep -i "confidential" | head -n 10
+```
+
+**增强版离线 OCR CLI（`doctotext-enh`，内置 PP-OCRv6，详见 [enh/README.md](enh/README.md)）：**
+```bash
+# 文档 + 内嵌附件 + 扫描 PDF / 图片 OCR 一步抽取
+./doctotext-enh scanned_image.pdf
+./doctotext-enh --ocr-tag embedded_image.docx
+
+# 极速跳过 OCR（纯文本文档也会按需懒跳过，无模型加载开销）
+./doctotext-enh --no-ocr report.pdf
+
+# 360° 旋转纠偏 / 热切换模型规格（tiny | medium | high）
+./doctotext-enh --ocr-auto-rotate rotated_scan.png
+./doctotext-enh --ocr-profile=medium --ocr-models=/path/to/ppocr_v6 scan.pdf
 ```
 
 ---
@@ -364,6 +383,17 @@ sudo apt-get update && sudo apt-get install -y build-essential autoconf automake
 make -j$(nproc)
 ```
 编译产物（doctotext 可执行程序、libdoctotext.so 共享库及头文件）自动输出至 build/ 目录。
+
+### 增强版离线 OCR CLI（`doctotext-enh`）
+
+先编译上方核心库（`RUN_TESTS=0 make -j4`），再拉取预编译极简静态 OpenCV 4.10.0 与 ONNX Runtime 1.20.0 后用 CMake 编译测试（完整打包与环境说明见 [enh/README.md](enh/README.md)）：
+
+```bash
+python3 scripts/fetch_enh_deps.py --platform linux-x86_64   # 或 linux-arm64 / windows-x64
+cmake -S enh -B enh/build_test -DCMAKE_BUILD_TYPE=Release -DBUILD_ENH_TESTS=ON
+cmake --build enh/build_test -j4
+(cd enh/build_test && ctest --output-on-failure)
+```
 
 ### Windows (MSYS2 + MinGW-w64)
 

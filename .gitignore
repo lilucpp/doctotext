@@ -59,3 +59,4 @@ enh/third_party/onnxruntime/
 *.tar.gz
 *.tar.zst
 tests_img/real_notice.gif
+doc/share/

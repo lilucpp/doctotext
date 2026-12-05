@@ -6,15 +6,17 @@
 [![Build and Release](https://github.com/lilucpp/doctotext/actions/workflows/build.yml/badge.svg)](https://github.com/lilucpp/doctotext/actions/workflows/build.yml)
 [![License: GPL v2](https://img.shields.io/badge/License-GPL_v2-blue.svg)](COPYING.GPL)
 
-DocToText-Enhanced (DocToText-enh) is an actively maintained evolution of SILVERCODERS DocToText. Written in pure C/C++ with no JVM or Python runtime dependency, it extracts plain text, annotations, and metadata from Microsoft Office (DOC, DOCX, XLS, XLSB, XLSX, PPT, PPTX), OpenDocument (ODT, ODS, ODP), PDF, RTF, HTML, EML, iWork, source code, and images.
+DocToText-Enhanced (DocToText-enh) is an actively maintained evolution of SILVERCODERS DocToText. Written in pure C/C++ with no JVM or Python runtime dependency, it extracts plain text, annotations, and metadata from Microsoft Office (DOC, DOCX, XLS, XLSB, XLSX, PPT, PPTX), OpenDocument (ODT, ODS, ODP), PDF, RTF, HTML, EML, iWork, source code, and images. It includes both the ultra-lightweight core library (`libdoctotext` / `doctotext`) with callback-based OCR and the standalone **`doctotext-enh` CLI** ([`enh/`](enh/README.md)) with built-in offline **PP-OCRv6** (ONNX Runtime + minimal static OpenCV).
 
-Compared with the original SILVERCODERS (0.2.x) and lithiumFlower releases, DocToText-enh adds PDF 2D reading-order and multi-column sorting, PDF attachments/annotations/forms extraction, callback-based OCR for embedded and scanned images (with dual-layer PDF deduplication), recursive embedded-document parsing with safety bounds, broader legacy Office and modern iWork (13/18+) support, public format-sniffing and encoding-detection C APIs, and a local comparison viewer against Apache Tika.
+Compared with the original SILVERCODERS (0.2.x) and lithiumFlower releases, DocToText-enh adds PDF 2D reading-order and multi-column sorting, PDF attachments/annotations/forms extraction, callback-based OCR for embedded and scanned images (with dual-layer PDF deduplication), the out-of-the-box **`doctotext-enh`** offline OCR CLI (with lazy model loading, noise filtering, EXIF/360° rotation recovery, table/XY-Cut layout reconstruction, multi-page TIFF & animated GIF support), recursive embedded-document parsing with safety bounds, broader legacy Office and modern iWork (13/18+) support, public format-sniffing and encoding-detection C APIs, and a local comparison viewer against Apache Tika.
 
 ---
 
 ## Architecture Highlights
 
-- Decoupled Image & OCR Callback: DocToText does not bundle an OCR engine. It passes raw image bytes (from standalone images or embedded graphics) to your own callback (Tesseract, PaddleOCR, ONNX Runtime, or vision APIs) and stitches the returned text back in reading order, with dual-layer PDF deduplication and scan fallback.
+- Core Library + Standalone Offline OCR CLI:
+  - Core `libdoctotext` / `doctotext` does not bundle an OCR engine—it keeps zero heavy dependencies and forwards raw image bytes (standalone images or embedded graphics) to your custom callback (`doctotext_extractor_params_set_image_parser_callback()`) and stitches recognized text back in reading order.
+  - Standalone **`doctotext-enh`** (`enh/main_enh.cpp`, see [enh/README.md](enh/README.md)) embeds **PP-OCRv6** (`ONNX Runtime` + minimal static `OpenCV` + `stb_image`, ~6.1 MB `tiny` models) for zero-setup offline OCR with lazy initialization (`LazyOcrContext` — zero inference overhead on pure-text documents), 3-level icon/blank filtering, EXIF & 360° rotation recovery (`--ocr-auto-rotate`), table/XY-Cut multi-column layout reconstruction, and hot-swappable `tiny` / `medium` / `high` model profiles (`--ocr-profile`, `--ocr-models`, `DOCTOTEXT_OCR_MODELS`).
 - Unified Native Extraction: Combines native parsers for legacy binary Office, OpenXML, ODF, PDF, and iWork with automatic encoding detection (UTF-8, GBK/GB18030, UTF-16LE) via libcharsetdetect.
 - C ABI First: The pure C interface (doctotext_c_api.h, __cdecl on Win32) is recommended over C++ across compiler boundaries (such as MinGW DLLs used from MSVC) and for FFI bindings in Python, Go, Rust, and C#.
 - Portable Packaging: On Linux, binaries and shared libraries use $ORIGIN runpaths to locate bundled libraries in the same directory; on Windows, DLLs load from the adjacent directory—no root installation or LD_LIBRARY_PATH required.
@@ -36,6 +38,7 @@ Originally created by SILVERCODERS (2006–2013) and updated by lithiumFlower (2
 | Pure Scanned PDF Fallback | Empty output | Empty output | Automatically dispatches page images to the user OCR callback |
 | Encrypted File Detection & Status | Generic failure | Generic failure | Decrypts default-key OOXML and empty-password PDFs; exposes encrypted status code |
 | Standalone Image Dispatch | Unsupported | Unsupported | Identifies PNG, JPG, WebP, BMP, TIFF, GIF and dispatches to user callback |
+| Built-in Offline OCR CLI (`doctotext-enh`) | None | None | Self-contained PP-OCRv6 CLI with lazy init, noise filter, EXIF/rotation recovery, table/XY-Cut layout, multi-page TIFF/GIF |
 | Magic-Byte Sniffing & HTML Fragments | Extension / full HTML only | Extension biased | Fast header sniffing, archive type identification, headless HTML fragments |
 | Charset Auto-Detection C API | Internal only | Internal only | Exported public C API via libcharsetdetect |
 | Cross-Compiler C ABI Stability | ABI issues across compilers | Unstable FFI | Pure C ABI (__cdecl) and self-contained shared library |
@@ -67,10 +70,11 @@ Originally created by SILVERCODERS (2006–2013) and updated by lithiumFlower (2
 
 > How Image Parsing & Controls Work
 >
-> DocToText does not include a built-in OCR or image recognition engine. Image handling, embedded files, and document images are controlled independently:
-> - Standalone Image Files (DOCTOTEXT_PARSER_IMAGE): Register an image callback via doctotext_extractor_params_set_image_parser_callback() (C API) or PlainTextExtractor::setImageParserCallback() (C++ API) and implement image parsing/OCR yourself. If no callback is registered, processing a standalone image returns an error (DOCTOTEXT_STATUS_ERROR).
-> - Images Inside Documents (parse_document_images, default false/0): To also dispatch images embedded inside documents (DOC, DOCX, XLS, XLSX, PPT, PPTX, ODF, PDF, or nested objects) to your callback, explicitly enable doctotext_extractor_params_set_parse_document_images(params, 1) (C API), setParseDocumentImages(true) (C++ API), or --parse-doc-images (CLI).
-> - Embedded Files/Objects (parse_embedded_files, default true/1): Controlled separately via doctotext_extractor_params_set_parse_embedded_files() / setParseEmbeddedFiles() / --no-parse-embedded.
+> - **Core `libdoctotext` / `doctotext`**: Does not bundle an OCR engine. Image handling, embedded files, and document images are controlled independently (`parse_document_images` defaults to `false`/`0` in the C/C++ API and core CLI).
+> - Standalone Image Files (`DOCTOTEXT_PARSER_IMAGE`): Register an image callback via `doctotext_extractor_params_set_image_parser_callback()` (C API) or `PlainTextExtractor::setImageParserCallback()` (C++ API) and implement image parsing/OCR yourself. If no callback is registered, processing a standalone image returns an error (`DOCTOTEXT_STATUS_ERROR`).
+> - Images Inside Documents (`parse_document_images`, default `false`/`0`): To also dispatch images embedded inside documents (`DOC`, `DOCX`, `XLS`, `XLSX`, `PPT`, `PPTX`, `ODF`, `PDF`, or nested objects) to your callback, explicitly enable `doctotext_extractor_params_set_parse_document_images(params, 1)` (C API), `setParseDocumentImages(true)` (C++ API), or `--parse-doc-images` (core CLI).
+> - Embedded Files/Objects (`parse_embedded_files`, default `true`/`1`): Controlled separately via `doctotext_extractor_params_set_parse_embedded_files()` / `setParseEmbeddedFiles()` / `--no-parse-embedded`.
+> - **Enhanced CLI (`doctotext-enh`)**: Enables both `parse_embedded_files` and `parse_document_images` plus the built-in PP-OCRv6 engine by default (use `--no-ocr` to skip OCR cleanly or `--ocr-tag` to tag recognized image blocks as `[图片文字: ...]`).
 
 ### Plain Text, Source Code & Data (Explicit --txt / DOCTOTEXT_PARSER_TXT)
 
@@ -320,6 +324,7 @@ void parse_with_status(const char* path)
 
 ### 9. Command-Line Interface (CLI)
 
+**Core lightweight CLI (`doctotext` — no bundled OCR runtime):**
 ```bash
 # Extract text to standard output
 ./build/doctotext sample.docx
@@ -335,6 +340,20 @@ void parse_with_status(const char* path)
 
 # Unix stream processing pipeline
 ./build/doctotext report.doc | grep -i "confidential" | head -n 10
+```
+
+**Enhanced offline OCR CLI (`doctotext-enh` — built-in PP-OCRv6, see [enh/README.md](enh/README.md)):**
+```bash
+# Extract text + embedded documents + scanned PDF / embedded image OCR out of the box
+./doctotext-enh scanned_image.pdf
+./doctotext-enh --ocr-tag embedded_image.docx
+
+# Pure-text fast path (disable OCR completely; pure-text docs also lazy-skip OCR automatically)
+./doctotext-enh --no-ocr report.pdf
+
+# 360-deg rotation recovery / switch model profile (tiny | medium | high)
+./doctotext-enh --ocr-auto-rotate rotated_scan.png
+./doctotext-enh --ocr-profile=medium --ocr-models=/path/to/ppocr_v6 scan.pdf
 ```
 
 ---
@@ -365,6 +384,17 @@ Build:
 make -j$(nproc)
 ```
 Outputs (doctotext, libdoctotext.so, headers) are placed in build/.
+
+### Enhanced Offline OCR CLI (`doctotext-enh`)
+
+After building `libdoctotext` above (`RUN_TESTS=0 make -j4`), fetch the prebuilt ONNX Runtime 1.20.0 + minimal static OpenCV 4.10.0 dependencies and build `doctotext-enh` with CMake (full details, CTest suite, and Linux/Windows packaging scripts in [enh/README.md](enh/README.md)):
+
+```bash
+python3 scripts/fetch_enh_deps.py --platform linux-x86_64   # or linux-arm64 / windows-x64
+cmake -S enh -B enh/build_test -DCMAKE_BUILD_TYPE=Release -DBUILD_ENH_TESTS=ON
+cmake --build enh/build_test -j4
+(cd enh/build_test && ctest --output-on-failure)
+```
 
 ### Windows (MSYS2 + MinGW-w64)
 

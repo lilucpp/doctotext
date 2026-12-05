@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>DocToText-Enhanced (DocToText-enh) — C/C++ Document Text, OCR &amp; Metadata Library</title>
-  <meta name="description" content="DocToText-Enhanced (DocToText-enh) is an actively maintained C/C++ library and CLI for extracting plain text, PDF reading-order layouts, metadata, annotations, and callback-based OCR from DOC, DOCX, XLS, XLSX, PPT, PPTX, PDF, ODF, iWork, and images.">
-  <meta name="keywords" content="DocToText, DocToText-enh, DocToText-Enhanced, C++ document parser, PDF text extraction, Apache Tika alternative, RAG data ingestion, LLM document parser, OCR callback, C ABI, DOCX, XLSX, PPTX, ODF, libcharsetdetect">
+  <meta name="description" content="DocToText-Enhanced (DocToText-enh) is an actively maintained C/C++ library and standalone offline PP-OCRv6 CLI for extracting plain text, PDF reading-order layouts, metadata, annotations, and OCR from DOC, DOCX, XLS, XLSX, PPT, PPTX, PDF, ODF, iWork, and images.">
+  <meta name="keywords" content="DocToText, DocToText-enh, DocToText-Enhanced, doctotext-enh, PP-OCRv6, ONNX Runtime, C++ document parser, PDF text extraction, Apache Tika alternative, RAG data ingestion, LLM document parser, OCR callback, C ABI, DOCX, XLSX, PPTX, ODF, libcharsetdetect">
   <meta name="author" content="lilucpp">
   <meta name="robots" content="index, follow">
   <meta name="google-site-verification" content="-uUpjNotRRvSRl9qMVPMZr1OxDZWCkEQEBC_vD5Gjjk">
@@ -17,12 +17,12 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://lilucpp.github.io/doctotext/">
   <meta property="og:title" content="DocToText-Enhanced (DocToText-enh) — C/C++ Document, OCR &amp; Metadata Library">
-  <meta property="og:description" content="Enhanced C/C++ text, metadata, PDF reading-order, and callback-based OCR extraction for Office, PDF, ODF, iWork, and image files.">
+  <meta property="og:description" content="Enhanced C/C++ text, metadata, PDF reading-order, callback OCR, and standalone offline PP-OCRv6 CLI for Office, PDF, ODF, iWork, and image files.">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="DocToText-Enhanced (DocToText-enh) — C/C++ Document Library">
-  <meta name="twitter:description" content="Extract plain text, annotations, metadata, and callback-based image OCR from DOC/DOCX/XLS/XLSX/PPT/PPTX/PDF/ODF with a stable C ABI.">
+  <meta name="twitter:title" content="DocToText-Enhanced (DocToText-enh) — C/C++ Document Library &amp; Offline OCR CLI">
+  <meta name="twitter:description" content="Extract plain text, annotations, metadata, and offline PP-OCRv6 / callback image OCR from DOC/DOCX/XLS/XLSX/PPT/PPTX/PDF/ODF with a stable C ABI.">
 
   <!-- Structured Data for Google Rich Results -->
   <script type="application/ld+json">
@@ -30,14 +30,14 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "DocToText-Enhanced",
-    "alternateName": ["DocToText-enh", "DocToText (lilucpp)"],
+    "alternateName": ["DocToText-enh", "doctotext-enh", "DocToText (lilucpp)"],
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, Windows, macOS",
     "programmingLanguage": ["C", "C++"],
     "license": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
     "url": "https://lilucpp.github.io/doctotext/",
     "codeRepository": "https://github.com/lilucpp/doctotext",
-    "description": "Enhanced C/C++ library and CLI for extracting plain text, PDF reading-order layouts, metadata, annotations, and callback-based OCR from Office, PDF, ODF, iWork, HTML, RTF, and image files."
+    "description": "Enhanced C/C++ library and standalone offline PP-OCRv6 CLI for extracting plain text, PDF reading-order layouts, metadata, annotations, and OCR from Office, PDF, ODF, iWork, HTML, RTF, and image files."
   }
   </script>
 
@@ -474,7 +474,7 @@
   <header class="hero">
     <h1 data-i18n="hero_title">DocToText-Enhanced (DocToText-enh) — C/C++ Document Text, OCR &amp; Metadata Library</h1>
     <p class="hero-sub" data-i18n="hero_sub">
-      Native C/C++ extraction for DOC, DOCX, XLS, XLSB, XLSX, PPT, PPTX, PDF, ODF, iWork, RTF, HTML, EML, images, and source files. No JVM or Python runtime required, C ABI first, with decoupled OCR callbacks that stitch recognized image text back into document order.
+      Native C/C++ extraction for DOC, DOCX, XLS, XLSB, XLSX, PPT, PPTX, PDF, ODF, iWork, RTF, HTML, EML, images, and source files. No JVM or Python runtime required: C ABI core library with decoupled OCR callbacks, plus the standalone doctotext-enh CLI with built-in offline PP-OCRv6.
     </p>
     <div class="cta-row">
       <a class="btn btn-primary" href="https://github.com/lilucpp/doctotext" target="_blank" rel="noopener" data-i18n="cta_github">View on GitHub</a>
@@ -506,7 +506,7 @@
   <section id="features">
     <h2 data-i18n="feat_title">Enhancements Over Original DocToText</h2>
     <p class="section-desc" data-i18n="feat_desc">
-      Compared with SILVERCODERS DocToText (2006–2013) and lithiumFlower (2020–2022), DocToText-enh adds PDF 2D layout ordering, embedded-image OCR hooks, recursive embedded extraction, legacy/iWork edge format support, and a side-by-side comparison viewer.
+      Compared with SILVERCODERS DocToText (2006–2013) and lithiumFlower (2020–2022), DocToText-enh adds PDF 2D layout ordering, embedded-image OCR hooks, the standalone doctotext-enh offline PP-OCRv6 CLI (with lazy init, rotation recovery, and XY-Cut/table reconstruction), recursive embedded extraction, legacy/iWork edge format support, and a side-by-side comparison viewer.
     </p>
 
     <div class="grid-3">
@@ -516,9 +516,9 @@
         <p data-i18n="f1_d">Orders multi-column text and formula baselines by page coordinates, removes repeated footers, and extracts PDF attachments, annotations, and form fields.</p>
       </article>
       <article class="card">
-        <span class="tag">OCR CALLBACK</span>
-        <h3 data-i18n="f2_t">Decoupled Image &amp; OCR Callback</h3>
-        <p data-i18n="f2_d">No bundled OCR model. Sends JPEG, PNG, BMP, Flate, JBIG2, and CCITT image bytes to your Tesseract, PaddleOCR, or ONNX callback, with dual-layer PDF deduplication.</p>
+        <span class="tag">OCR CALLBACK &amp; ENH CLI</span>
+        <h3 data-i18n="f2_t">Callback OCR + Built-in PP-OCRv6 CLI</h3>
+        <p data-i18n="f2_d">Core library sends JPEG, PNG, BMP, Flate, JBIG2, and CCITT bytes to your OCR callback with dual-layer PDF dedup; standalone doctotext-enh bundles PP-OCRv6 (ONNX Runtime + static OpenCV) with lazy init, 360° rotation recovery, XY-Cut/table layout, and multi-page TIFF/GIF support.</p>
       </article>
       <article class="card">
         <span class="tag">C ABI FIRST</span>
@@ -785,7 +785,7 @@
   <section id="formats">
     <h2 data-i18n="fmt_title">Supported Format Matrix</h2>
     <p class="section-desc" data-i18n="fmt_desc">
-      Covers legacy binary Office, XML document suites, PDFs, Apple iWork, emails, plain text/code, and callback-routed raster images.
+      Covers legacy binary Office, XML document suites, PDFs, Apple iWork, emails, plain text/code, and raster images (callback-routed in core library or built-in offline PP-OCRv6 in doctotext-enh).
     </p>
     <div class="grid-2">
       <div class="card">
@@ -801,9 +801,9 @@
            <strong>Web / Mail:</strong> <code>html, htm, rtf, eml</code></p>
       </div>
       <div class="card">
-        <h3>Images (User-Implemented Callback)</h3>
+        <h3>Images (Callback API &amp; <code>doctotext-enh</code>)</h3>
         <p><strong>Raster:</strong> <code>png, jpg, jpeg, webp, bmp, tiff, tif, jfif, gif, pnm</code><br>
-           Dispatched as raw byte buffers via <code>doctotext_extractor_params_set_image_parser_callback()</code>.</p>
+           Dispatched via <code>doctotext_extractor_params_set_image_parser_callback()</code> in core C API, or recognized offline out of the box (including multi-page TIFF &amp; animated GIF) by <code>doctotext-enh</code>.</p>
       </div>
       <div class="card">
         <h3>Source Code, Config &amp; Encoding API</h3>
@@ -916,14 +916,18 @@ int main() {
     </div>
 
     <div class="code-panel" id="tab-cli">
-<pre><code># Build on Ubuntu/Debian
+<pre><code># 1. Core lightweight CLI (no bundled OCR)
 sudo apt-get update &amp;&amp; sudo apt-get install -y build-essential pkg-config libxml2-dev zlib1g-dev doxygen
 make -j$(nproc)
-
-# Run CLI
 ./build/doctotext --compact-whitespace paper.pdf
 ./build/doctotext --meta report.docx
-./build/doctotext --txt legacy_gbk_file.css</code></pre>
+
+# 2. Standalone offline OCR CLI (doctotext-enh, built-in PP-OCRv6)
+# Prebuilt releases: Ubuntu 20.04+ (GLIBC &gt;= 2.31) &amp; Windows 10/11 x64
+./doctotext-enh scanned_image.pdf
+./doctotext-enh --ocr-tag embedded_image.docx
+./doctotext-enh --ocr-auto-rotate rotated_scan.png
+./doctotext-enh --no-ocr report.pdf</code></pre>
     </div>
   </section>
 </main>
@@ -961,7 +965,7 @@ make -j$(nproc)
     nav_quickstart: "快速开始",
     nav_apidocs: "API 文档 (Doxygen)",
     hero_title: "DocToText-enh（DocToText 增强版）— C/C++ 文档文本、OCR 与元数据提取库",
-    hero_sub: "纯 C/C++ 解析 DOC/DOCX/XLS/XLSB/XLSX/PPT/PPTX、PDF、ODF、iWork、RTF/HTML/EML、独立图片及多编码文本。无 JVM/Python 运行时依赖，C ABI 优先，支持通过外部 OCR 回调将图片识别文本就地拼回正文。",
+    hero_sub: "纯 C/C++ 解析 DOC/DOCX/XLS/XLSB/XLSX/PPT/PPTX、PDF、ODF、iWork、RTF/HTML/EML、独立图片及多编码文本。无 JVM/Python 运行时依赖：核心库采用 C ABI 与解耦 OCR 回调，同时提供内置离线 PP-OCRv6 引擎的独立增强 CLI（doctotext-enh）。",
     cta_github: "前往 GitHub 仓库",
     cta_start: "快速开始 & C API",
     cta_doxygen: "Doxygen API 文档 →",
@@ -970,11 +974,11 @@ make -j$(nproc)
     m3: "千份连续解析峰值物理内存（对比 Tika 1,015 MB）",
     m4: "支持主流办公文档与图片格式",
     feat_title: "相比原版的核心增强",
-    feat_desc: "在原版 SILVERCODERS（2006–2013）与 lithiumFlower（2020–2022）基础上，DocToText-enh 重点完善了 PDF 版面阅读顺序、内嵌图片识别回调、多层嵌套文档解析以及老旧与新版边缘格式支持。",
+    feat_desc: "在原版 SILVERCODERS（2006–2013）与 lithiumFlower（2020–2022）基础上，DocToText-enh 完善了 PDF 版面阅读顺序、内嵌图片识别回调与独立增强 CLI doctotext-enh（内置离线 PP-OCRv6、懒加载、360° 旋转纠偏、XY-Cut 多栏与表格重排），并增强了多层嵌套解析与边缘格式支持。",
     f1_t: "PDF 阅读顺序与附件表单解析",
     f1_d: "按页面坐标重新排列多栏文字与公式顺序，过滤重复页脚，并支持提取 PDF 内嵌附件、批注和表单文本。",
-    f2_t: "解耦的图片与 OCR 识别回调",
-    f2_d: "不捆绑内置 OCR 模型，可将图片及文档内嵌图像流交由外部 Tesseract、PaddleOCR 或 ONNX 回调识别，并自动跳过双层 PDF 背景底图。",
+    f2_t: "回调 OCR + 内置 PP-OCRv6 离线 CLI",
+    f2_d: "核心库保持零模型轻量，将图片字节派发至外部 OCR 回调并跳过双层 PDF 背景底图；独立工具 doctotext-enh 内置 PP-OCRv6（ONNX Runtime + 静态 OpenCV），支持懒加载、360° 纠偏、XY-Cut 表格多栏及多页 TIFF/GIF。",
     f3_t: "跨编译器稳定的纯 C 接口",
     f3_d: "doctotext_c_api.h 采用标准 C 接口，避免 MinGW 与 MSVC 间的 C++ ABI 差异，便于 Python、Go、Rust 和 C# 直接调用。",
     f4_t: "多层递归内嵌文档提取",
@@ -1033,7 +1037,7 @@ make -j$(nproc)
     mem_tk_8w: "1,523.3 MB（单 JVM 进程）",
     bench_note: "注：表 1 第一行为中位耗时与峰值物理内存（Peak RSS），第二行为提取出的 UTF-8 字节数。表 3 中 DocToText 单线程总峰值 26.7 MB 已包含 Python 宿主进程基线 16.5 MB（解析 1,000 份文档净增仅 +10.2 MB）；8 进程模式记录 8 个独立 Worker 峰值之和（每个进程仅 21.2–23.2 MB）。*在 Tika TCP 流模式（无扩展名提示）下，TXT 与 ODF 分别返回 3/15（60.4 KB）与 0/15（总计 973/1,000 非空）；改用带文件名的 Tika CLI 批量验证时，TXT 耗时 1,476.5 ms 提取 2,169 KB，ODF 耗时 1,907.9 ms 提取 2.0 KB。",
     fmt_title: "支持格式矩阵",
-    fmt_desc: "覆盖经典二进制 Office、XML 办公套件、PDF、Apple iWork、电子邮件、代码文本及回调路由的栅格图像。",
+    fmt_desc: "覆盖经典二进制 Office、XML 办公套件、PDF、Apple iWork、电子邮件、代码文本及栅格图像（核心库支持外部回调，doctotext-enh 内置离线 PP-OCRv6 识别）。",
     qs_title: "快速开始",
     qs_desc: "跨语言集成推荐优先使用 C API，同时提供原生 C++ 接口、Python ctypes 示例及命令行工具。"
   };
