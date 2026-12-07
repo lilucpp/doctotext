@@ -62,19 +62,12 @@ mkdir -p "${STAGE_DIR}/lib" "${STAGE_DIR}/models" "${STAGE_DIR}/resources"
 cp -p "${ENH_BUILD_DIR}/doctotext-enh" "${STAGE_DIR}/doctotext-enh"
 strip "${STAGE_DIR}/doctotext-enh" 2>/dev/null || true
 
-# Copy core libdoctotext and its bundled third-party shared libraries
+# Copy core libdoctotext and any bundled third-party shared libraries
 cp -P "${CORE_BUILD_DIR}"/libdoctotext.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 cp -P "${CORE_BUILD_DIR}"/libwv2.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 cp -P "${CORE_BUILD_DIR}"/libmimetic.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 cp -P "${CORE_BUILD_DIR}"/libhtmlcxx.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 cp -P "${CORE_BUILD_DIR}"/libcharsetdetect.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
-
-# On ARM64, mimetic/htmlcxx may be installed via system apt rather than 3rdparty/
-if [[ "${PLATFORM}" == "linux-arm64" ]]; then
-    for lib_glob in "/usr/lib/aarch64-linux-gnu/libmimetic.so*" "/usr/lib/aarch64-linux-gnu/libhtmlcxx.so*"; do
-        cp -P ${lib_glob} "${STAGE_DIR}/lib/" 2>/dev/null || true
-    done
-fi
 
 # Copy ONNX Runtime shared libraries
 ORT_LIB_DIR="${ONNXRUNTIME_ROOT:-${PROJECT_ROOT}/enh/third_party/onnxruntime/${PLATFORM}}/lib"

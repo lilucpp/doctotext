@@ -142,10 +142,17 @@ jobs:
               set -euo pipefail
               apt-get update -qq
               apt-get install -y -qq build-essential autoconf automake autotools-dev libtool libtool-bin \
-                pkg-config cmake doxygen git curl unzip ca-certificates \
-                libxml2-dev zlib1g-dev libmimetic-dev libhtmlcxx-dev libgsf-1-dev libglib2.0-dev
+                pkg-config cmake doxygen git curl unzip ca-certificates dpkg-dev flex bison \
+                libxml2-dev zlib1g-dev libgsf-1-dev libglib2.0-dev
               JOBS=4 ./scripts/build_3rdparty_arm64.sh
               RUN_TESTS=0 ARCH=aarch64-linux make -j4
+              echo "=== Verify self-contained ARM64 doctotext binaries ==="
+              ldd build/doctotext build/libdoctotext.so
+              if readelf -d build/doctotext build/libdoctotext.so | grep -qE "libmimetic|libhtmlcxx|libwv2|libcharsetdetect"; then
+                echo "Error: ARM64 binaries must not dynamically depend on mimetic/htmlcxx/wv2/charsetdetect!" >&2
+                exit 1
+              fi
+              ./build/doctotext --version
               chown -R "${HOST_UID}:${HOST_GID}" build 3rdparty src version.h doc || true
             '
 

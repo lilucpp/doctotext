@@ -135,7 +135,7 @@ wv2:
 	touch wv2
 
 htmlcxx:
-	@echo "Using system htmlcxx for aarch64"
+	@echo "Using pre-configured htmlcxx for aarch64"
 	mkdir -p htmlcxx/include htmlcxx/lib
 	touch htmlcxx
 
@@ -144,7 +144,7 @@ libcharsetdetect:
 	touch libcharsetdetect
 
 mimetic:
-	@echo "Using system mimetic for aarch64"
+	@echo "Using pre-configured mimetic for aarch64"
 	mkdir -p mimetic/include mimetic/lib
 	touch mimetic
 

@@ -135,8 +135,8 @@ jobs:
               set -euo pipefail
               apt-get update -qq
               apt-get install -y -qq build-essential autoconf automake autotools-dev libtool libtool-bin \
-                pkg-config cmake ninja-build zstd curl unzip python3 binutils ca-certificates git \
-                libxml2-dev zlib1g-dev libmimetic-dev libhtmlcxx-dev libgsf-1-dev libglib2.0-dev
+                pkg-config cmake ninja-build zstd curl unzip python3 binutils ca-certificates git dpkg-dev flex bison \
+                libxml2-dev zlib1g-dev libgsf-1-dev libglib2.0-dev
               if [[ ! -f enh/third_party/opencv/linux-arm64/lib/libopencv_core.a ]]; then
                 ./scripts/build_minimal_opencv_linux.sh /work/enh/third_party/opencv/linux-arm64 4.10.0
               fi
