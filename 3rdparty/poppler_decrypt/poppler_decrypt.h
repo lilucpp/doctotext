@@ -40,6 +40,14 @@ int poppler_decrypt_make_empty_user_key(const struct PopplerPdfEncryptParams* pa
                                         unsigned char* file_key_out,
                                         int* file_key_len_out);
 
+// Authenticates the given user/owner password against /Encrypt parameters and
+// derives the file encryption key. Returns 1 if authentication succeeds.
+int poppler_decrypt_make_user_key(const struct PopplerPdfEncryptParams* params,
+                                  const char* password,
+                                  size_t password_len,
+                                  unsigned char* file_key_out,
+                                  int* file_key_len_out);
+
 // Decrypts a raw PDF string or stream buffer belonging to indirect object (obj_num, gen_num).
 // out_data must have capacity >= in_len; *out_len receives the actual decrypted byte count.
 // Returns 1 on success, 0 on error.
@@ -54,10 +62,18 @@ int poppler_decrypt_buffer(const unsigned char* file_key,
                            size_t* out_len);
 
 // Standalone cryptographic primitives for MS-OFFCRYPTO decryption.
+void poppler_md5(const unsigned char* data, size_t len, unsigned char out16[16]);
 void poppler_sha1(const unsigned char* data, size_t len, unsigned char out20[20]);
 void poppler_sha256(const unsigned char* data, size_t len, unsigned char out32[32]);
 void poppler_sha384(const unsigned char* data, size_t len, unsigned char out48[48]);
 void poppler_sha512(const unsigned char* data, size_t len, unsigned char out64[64]);
+
+// Raw RC4 stream cipher (encrypt/decrypt). key_len should be >= 1 && <= 256.
+int poppler_rc4_crypt(const unsigned char* key,
+                      size_t key_len,
+                      const unsigned char* in_data,
+                      size_t len,
+                      unsigned char* out_data);
 
 // Raw zero-padding AES-128/256 ECB/CBC decryption (key_bits must be 128 or 256, len % 16 == 0).
 // Returns 1 on success, 0 on invalid arguments.

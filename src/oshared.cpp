@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <iostream>
 #include <libxml/parser.h>
@@ -516,18 +517,58 @@ bool is_encrypted_ppt_ole(ThreadSafeOLEStorage& storage)
 		return false;
 	if (ole_stream_exists(storage, "EncryptedSummary"))
 		return true;
-	AbstractOLEStreamReader* reader = storage.createStreamReader("Current User");
-	if (!reader)
+	AbstractOLEStreamReader* cu_reader = storage.createStreamReader("Current User");
+	if (!cu_reader)
 		return false;
-	unsigned char cu_hdr[16] = {0};
-	bool encrypted = false;
-	if (reader->read(cu_hdr, 16))
+	unsigned char cu_hdr[20] = {0};
+	size_t cu_size = cu_reader->size();
+	bool cu_ok = (cu_size >= 16) && cu_reader->read(cu_hdr, std::min(cu_size, sizeof(cu_hdr)));
+	delete cu_reader;
+	if (!cu_ok)
+		return false;
+	// CurrentUserAtom.headerToken == 0xF3D1C4DF indicates encrypted PPT
+	if (cu_hdr[12] == 0xDF && cu_hdr[13] == 0xC4 && cu_hdr[14] == 0xD1 && cu_hdr[15] == 0xF3)
+		return true;
+	// WPS (.dps) and certain Office PPT files keep headerToken == 0xE391C05F without EncryptedSummary,
+	// setting UserEditAtom.encryptSessionPersistIdRef != 0 instead.
+	if (cu_size >= 20)
 	{
-		// CurrentUserAtom.headerToken == 0xF3D1C4DF indicates encrypted PPT
-		encrypted = (cu_hdr[12] == 0xDF && cu_hdr[13] == 0xC4 && cu_hdr[14] == 0xD1 && cu_hdr[15] == 0xF3);
+		uint32_t offset_to_edit = static_cast<uint32_t>(cu_hdr[16]) |
+		                          (static_cast<uint32_t>(cu_hdr[17]) << 8) |
+		                          (static_cast<uint32_t>(cu_hdr[18]) << 16) |
+		                          (static_cast<uint32_t>(cu_hdr[19]) << 24);
+		AbstractOLEStreamReader* ppd_reader = storage.createStreamReader("PowerPoint Document");
+		if (ppd_reader)
+		{
+			size_t ppd_size = ppd_reader->size();
+			if (static_cast<uint64_t>(offset_to_edit) <= static_cast<uint64_t>(INT_MAX) &&
+			    static_cast<uint64_t>(offset_to_edit) + 40ULL <= ppd_size &&
+			    ppd_reader->seek(static_cast<int>(offset_to_edit), SEEK_SET))
+			{
+				unsigned char uea[40] = {0};
+				if (ppd_reader->read(uea, 40))
+				{
+					uint16_t rec_type = static_cast<uint16_t>(uea[2]) | (static_cast<uint16_t>(uea[3]) << 8);
+					uint32_t rec_len = static_cast<uint32_t>(uea[4]) | (static_cast<uint32_t>(uea[5]) << 8) |
+					                   (static_cast<uint32_t>(uea[6]) << 16) | (static_cast<uint32_t>(uea[7]) << 24);
+					if (rec_type == 0x0FF5 && rec_len >= 32)
+					{
+						uint32_t enc_sess_ref = static_cast<uint32_t>(uea[8 + 28]) |
+						                        (static_cast<uint32_t>(uea[8 + 29]) << 8) |
+						                        (static_cast<uint32_t>(uea[8 + 30]) << 16) |
+						                        (static_cast<uint32_t>(uea[8 + 31]) << 24);
+						if (enc_sess_ref != 0)
+						{
+							delete ppd_reader;
+							return true;
+						}
+					}
+				}
+			}
+			delete ppd_reader;
+		}
 	}
-	delete reader;
-	return encrypted;
+	return false;
 }
 
 namespace
@@ -585,17 +626,67 @@ namespace
 		return ok;
 	}
 
-	size_t asciiToUtf16LE(const char* s, unsigned char* out, size_t max_bytes)
+	size_t utf8ToUtf16LE(const char* s, unsigned char* out, size_t max_bytes)
 	{
 		if (!s || !out)
 			return 0;
 		size_t pos = 0;
-		for (size_t i = 0; s[i] != '\0' && pos + 2 <= max_bytes; ++i)
+		const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
+		while (*p != '\0')
 		{
-			out[pos++] = static_cast<unsigned char>(s[i]);
-			out[pos++] = 0;
+			uint32_t cp = 0;
+			if ((*p & 0x80u) == 0)
+			{
+				cp = *p++;
+			}
+			else if ((*p & 0xE0u) == 0xC0u && (p[1] & 0xC0u) == 0x80u)
+			{
+				cp = (static_cast<uint32_t>(p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu);
+				p += 2;
+			}
+			else if ((*p & 0xF0u) == 0xE0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u)
+			{
+				cp = (static_cast<uint32_t>(p[0] & 0x0Fu) << 12) |
+				     (static_cast<uint32_t>(p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+				p += 3;
+			}
+			else if ((*p & 0xF8u) == 0xF0u && (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u)
+			{
+				cp = (static_cast<uint32_t>(p[0] & 0x07u) << 18) |
+				     (static_cast<uint32_t>(p[1] & 0x3Fu) << 12) |
+				     (static_cast<uint32_t>(p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
+				p += 4;
+			}
+			else
+			{
+				cp = *p++;
+			}
+			if (cp <= 0xFFFFu)
+			{
+				if (pos + 2 > max_bytes)
+					break;
+				out[pos++] = static_cast<unsigned char>(cp & 0xFFu);
+				out[pos++] = static_cast<unsigned char>((cp >> 8) & 0xFFu);
+			}
+			else if (cp <= 0x10FFFFu)
+			{
+				if (pos + 4 > max_bytes)
+					break;
+				cp -= 0x10000u;
+				uint16_t hi = static_cast<uint16_t>(0xD800u + (cp >> 10));
+				uint16_t lo = static_cast<uint16_t>(0xDC00u + (cp & 0x3FFu));
+				out[pos++] = static_cast<unsigned char>(hi & 0xFFu);
+				out[pos++] = static_cast<unsigned char>((hi >> 8) & 0xFFu);
+				out[pos++] = static_cast<unsigned char>(lo & 0xFFu);
+				out[pos++] = static_cast<unsigned char>((lo >> 8) & 0xFFu);
+			}
 		}
 		return pos;
+	}
+
+	size_t asciiToUtf16LE(const char* s, unsigned char* out, size_t max_bytes)
+	{
+		return utf8ToUtf16LE(s, out, max_bytes);
 	}
 
 	enum HashKind
@@ -1144,7 +1235,8 @@ OffCryptoResult try_decrypt_offcrypto_source(const std::string& file_name,
                                              const char* buffer,
                                              size_t buffer_size,
                                              std::string& out_decrypted_zip,
-                                             std::ostream* log_stream)
+                                             std::ostream* log_stream,
+                                             const char* password)
 {
 	out_decrypted_zip.clear();
 	if (!has_ole2_header(file_name, buffer, buffer_size))
@@ -1168,6 +1260,7 @@ OffCryptoResult try_decrypt_offcrypto_source(const std::string& file_name,
 	const U16 v_major = readU16LE(enc_info);
 	const U16 v_minor = readU16LE(enc_info + 2);
 	static const char* const kDefaultPassword = "VelvetSweatshop";
+	const char* effective_pw = (password != NULL) ? password : kDefaultPassword;
 
 	if ((v_major == 2 || v_major == 3 || v_major == 4) && v_minor == 2)
 	{
@@ -1175,11 +1268,11 @@ OffCryptoResult try_decrypt_offcrypto_source(const std::string& file_name,
 		if (parseStandardHeader(enc_info, enc_info_len, std_info))
 		{
 			unsigned char key[32];
-			if (verifyStandardPassword(std_info, kDefaultPassword, key) &&
+			if (verifyStandardPassword(std_info, effective_pw, key) &&
 			    decryptStandardPackageInPlace(*storage, std_info.aes_bits, key, out_decrypted_zip))
 			{
 				if (log_stream)
-					*log_stream << "Decrypted MS-OFFCRYPTO Standard package with built-in default password.\n";
+					*log_stream << "Decrypted MS-OFFCRYPTO Standard package.\n";
 				return OFFCRYPTO_DECRYPTED;
 			}
 		}
@@ -1190,15 +1283,369 @@ OffCryptoResult try_decrypt_offcrypto_source(const std::string& file_name,
 		if (parseAgileParams(enc_info, enc_info_len, params))
 		{
 			unsigned char pkg_key[32];
-			if (verifyAgilePassword(params, kDefaultPassword, pkg_key) &&
+			if (verifyAgilePassword(params, effective_pw, pkg_key) &&
 			    decryptAgilePackageInPlace(*storage, params, pkg_key, out_decrypted_zip))
 			{
 				if (log_stream)
-					*log_stream << "Decrypted MS-OFFCRYPTO Agile package with built-in default password.\n";
+					*log_stream << "Decrypted MS-OFFCRYPTO Agile package.\n";
 				return OFFCRYPTO_DECRYPTED;
 			}
 		}
 	}
 
 	return OFFCRYPTO_NEEDS_PASSWORD;
+}
+
+namespace
+{
+	void secureZero(void* ptr, size_t len)
+	{
+		volatile unsigned char* p = static_cast<volatile unsigned char*>(ptr);
+		while (len-- > 0)
+			*p++ = 0;
+	}
+
+	struct ScopedZeroBuffer
+	{
+		void* ptr;
+		size_t len;
+		ScopedZeroBuffer(void* p, size_t l) : ptr(p), len(l) {}
+		~ScopedZeroBuffer()
+		{
+			if (ptr && len > 0)
+				secureZero(ptr, len);
+		}
+		ScopedZeroBuffer(const ScopedZeroBuffer&) = delete;
+		ScopedZeroBuffer& operator=(const ScopedZeroBuffer&) = delete;
+	};
+}
+
+BinaryOfficeCipher::BinaryOfficeCipher()
+	: m_mode(MODE_NONE), m_hash_kind(0), m_key_bytes(0), m_rc4_key_len(0)
+{
+	memset(m_digest, 0, sizeof(m_digest));
+}
+
+BinaryOfficeCipher::~BinaryOfficeCipher()
+{
+	secureZero(m_digest, sizeof(m_digest));
+}
+
+bool BinaryOfficeCipher::initFromHeaderBlob(const unsigned char* blob, size_t size, const std::string& password)
+{
+	m_mode = MODE_NONE;
+	m_hash_kind = 0;
+	m_key_bytes = 0;
+	m_rc4_key_len = 0;
+	secureZero(m_digest, sizeof(m_digest));
+	if (!blob || size < 44)
+		return false;
+
+	const U16 v_major = readU16LE(blob);
+	const U16 v_minor = readU16LE(blob + 2);
+
+	unsigned char pw_u16[512];
+	ScopedZeroBuffer wipe_pw(pw_u16, sizeof(pw_u16));
+	const size_t pw_len = utf8ToUtf16LE(password.c_str(), pw_u16, sizeof(pw_u16));
+
+	if (v_major == 1 && v_minor == 1)
+	{
+		if (size < 52)
+			return false;
+		const unsigned char* salt = blob + 4;
+		const unsigned char* enc_ver = blob + 20;
+
+		unsigned char h0[16];
+		ScopedZeroBuffer wipe_h0(h0, sizeof(h0));
+		poppler_md5(pw_u16, pw_len, h0);
+
+		unsigned char rep_buf[16 * 21];
+		ScopedZeroBuffer wipe_rep(rep_buf, sizeof(rep_buf));
+		for (int i = 0; i < 16; ++i)
+		{
+			memcpy(rep_buf + i * 21, h0, 5);
+			memcpy(rep_buf + i * 21 + 5, salt, 16);
+		}
+		poppler_md5(rep_buf, sizeof(rep_buf), m_digest);
+		m_mode = MODE_RC4_STANDARD;
+		m_hash_kind = 16;
+		m_key_bytes = 5;
+		m_rc4_key_len = 16;
+
+		unsigned char key0[16];
+		ScopedZeroBuffer wipe_key0(key0, sizeof(key0));
+		size_t klen0 = 0;
+		deriveBlockKey(0, key0, klen0);
+
+		unsigned char dec32[32];
+		ScopedZeroBuffer wipe_dec32(dec32, sizeof(dec32));
+		if (!poppler_rc4_crypt(key0, klen0, enc_ver, 32, dec32))
+		{
+			m_mode = MODE_NONE;
+			secureZero(m_digest, sizeof(m_digest));
+			return false;
+		}
+		unsigned char check[16];
+		ScopedZeroBuffer wipe_check(check, sizeof(check));
+		poppler_md5(dec32, 16, check);
+		if (memcmp(check, dec32 + 16, 16) != 0)
+		{
+			m_mode = MODE_NONE;
+			secureZero(m_digest, sizeof(m_digest));
+			return false;
+		}
+		return true;
+	}
+
+	if ((v_major == 2 || v_major == 3 || v_major == 4) && v_minor == 2)
+	{
+		const U32 hdr_size = readU32LE(blob + 8);
+		if (hdr_size < 20 || 12ULL + hdr_size > size)
+			return false;
+
+		const unsigned char* hdr = blob + 12;
+		const U32 alg_id = readU32LE(hdr + 8);
+		const U32 alg_hash = readU32LE(hdr + 12);
+		const U32 key_bits = readU32LE(hdr + 16);
+
+		if (alg_id != 0 && alg_id != 0x6801U)
+			return false;
+		int hash_bytes = 20;
+		if (alg_hash == 0x8003U)
+			hash_bytes = 16;
+		else if (alg_hash != 0x8004U && alg_hash != 0)
+			return false;
+
+		const size_t klen = (key_bits == 0) ? 5 : static_cast<size_t>(key_bits / 8);
+		if (klen < 5 || klen > 16)
+			return false;
+
+		const size_t v_off = 12 + static_cast<size_t>(hdr_size);
+		if (v_off + 4 > size)
+			return false;
+		const U32 salt_size = readU32LE(blob + v_off);
+		if (salt_size < 1 || salt_size > 64 || v_off + 4ULL + salt_size + 20ULL > size)
+			return false;
+		const unsigned char* salt = blob + v_off + 4;
+		const unsigned char* enc_ver = salt + salt_size;
+		const U32 vh_size = readU32LE(enc_ver + 16);
+		if (vh_size < static_cast<U32>(hash_bytes) || vh_size > 64 ||
+		    v_off + 4ULL + salt_size + 20ULL + vh_size > size)
+			return false;
+
+		std::vector<unsigned char> h_in(salt_size + pw_len);
+		ScopedZeroBuffer wipe_hin(h_in.empty() ? NULL : &h_in[0], h_in.size());
+		memcpy(&h_in[0], salt, salt_size);
+		if (pw_len > 0)
+			memcpy(&h_in[salt_size], pw_u16, pw_len);
+		if (hash_bytes == 16)
+			poppler_md5(&h_in[0], h_in.size(), m_digest);
+		else
+			poppler_sha1(&h_in[0], h_in.size(), m_digest);
+
+		m_mode = MODE_RC4_CRYPTOAPI;
+		m_hash_kind = hash_bytes;
+		m_key_bytes = klen;
+		m_rc4_key_len = (klen == 5) ? 16 : klen;
+
+		unsigned char key0[16];
+		ScopedZeroBuffer wipe_key0(key0, sizeof(key0));
+		size_t klen0 = 0;
+		deriveBlockKey(0, key0, klen0);
+
+		const size_t total_ver = 16 + static_cast<size_t>(vh_size);
+		unsigned char in_ver[16 + 64];
+		unsigned char dec_ver[16 + 64];
+		ScopedZeroBuffer wipe_inver(in_ver, sizeof(in_ver));
+		ScopedZeroBuffer wipe_decver(dec_ver, sizeof(dec_ver));
+		memcpy(in_ver, enc_ver, 16);
+		memcpy(in_ver + 16, enc_ver + 20, vh_size);
+		if (!poppler_rc4_crypt(key0, klen0, in_ver, total_ver, dec_ver))
+		{
+			m_mode = MODE_NONE;
+			secureZero(m_digest, sizeof(m_digest));
+			return false;
+		}
+
+		unsigned char actual_hash[20];
+		ScopedZeroBuffer wipe_act(actual_hash, sizeof(actual_hash));
+		if (hash_bytes == 16)
+			poppler_md5(dec_ver, 16, actual_hash);
+		else
+			poppler_sha1(dec_ver, 16, actual_hash);
+		if (memcmp(actual_hash, dec_ver + 16, static_cast<size_t>(hash_bytes)) != 0)
+		{
+			m_mode = MODE_NONE;
+			secureZero(m_digest, sizeof(m_digest));
+			return false;
+		}
+		return true;
+	}
+
+	return false;
+}
+
+void BinaryOfficeCipher::deriveBlockKey(uint32_t block_index, unsigned char out_key[16], size_t& out_key_len) const
+{
+	if (m_mode == MODE_RC4_STANDARD)
+	{
+		unsigned char buf[9];
+		ScopedZeroBuffer wipe_buf(buf, sizeof(buf));
+		memcpy(buf, m_digest, 5);
+		writeU32LE(block_index, buf + 5);
+		poppler_md5(buf, 9, out_key);
+		out_key_len = 16;
+		return;
+	}
+	if (m_mode == MODE_RC4_CRYPTOAPI)
+	{
+		unsigned char buf[24];
+		ScopedZeroBuffer wipe_buf(buf, sizeof(buf));
+		const size_t hlen = static_cast<size_t>(m_hash_kind);
+		memcpy(buf, m_digest, hlen);
+		writeU32LE(block_index, buf + hlen);
+		unsigned char km[20];
+		ScopedZeroBuffer wipe_km(km, sizeof(km));
+		if (m_hash_kind == 16)
+			poppler_md5(buf, hlen + 4, km);
+		else
+			poppler_sha1(buf, hlen + 4, km);
+		if (m_key_bytes == 5)
+		{
+			memcpy(out_key, km, 5);
+			memset(out_key + 5, 0, 11);
+			out_key_len = 16;
+		}
+		else
+		{
+			memcpy(out_key, km, m_key_bytes);
+			out_key_len = m_key_bytes;
+		}
+		return;
+	}
+	out_key_len = 0;
+}
+
+bool BinaryOfficeCipher::decryptChunkedStream(uint32_t block_size,
+                                              const unsigned char* in_data,
+                                              size_t len,
+                                              unsigned char* out_data) const
+{
+	if (!isValid() || block_size == 0 || (!in_data && len > 0) || (!out_data && len > 0))
+		return false;
+	uint32_t block_idx = 0;
+	unsigned char key[16];
+	ScopedZeroBuffer wipe_key(key, sizeof(key));
+	for (size_t off = 0; off < len; off += block_size, ++block_idx)
+	{
+		const size_t chunk = std::min(static_cast<size_t>(block_size), len - off);
+		size_t klen = 0;
+		deriveBlockKey(block_idx, key, klen);
+		if (!poppler_rc4_crypt(key, klen, in_data + off, chunk, out_data + off))
+			return false;
+	}
+	return true;
+}
+
+MemoryOLEStreamReader::MemoryOLEStreamReader(wvWare::AbstractOLEStorage* storage, std::vector<uint8_t> data)
+	: wvWare::AbstractOLEStreamReader(storage),
+	  m_owned(std::move(data)),
+	  m_ptr(m_owned.empty() ? NULL : &m_owned[0]),
+	  m_size(m_owned.size()),
+	  m_pos(0),
+	  m_valid(true)
+{
+}
+
+MemoryOLEStreamReader::MemoryOLEStreamReader(wvWare::AbstractOLEStorage* storage, const uint8_t* data, size_t size)
+	: wvWare::AbstractOLEStreamReader(storage),
+	  m_ptr(data),
+	  m_size(size),
+	  m_pos(0),
+	  m_valid(true)
+{
+}
+
+MemoryOLEStreamReader::~MemoryOLEStreamReader() {}
+
+bool MemoryOLEStreamReader::isValid() const { return m_valid; }
+
+bool MemoryOLEStreamReader::seek(int offset, int whence)
+{
+	int64_t target = 0;
+	if (whence == SEEK_SET)
+		target = offset;
+	else if (whence == SEEK_CUR)
+		target = static_cast<int64_t>(m_pos) + offset;
+	else if (whence == SEEK_END)
+		target = static_cast<int64_t>(m_size) + offset;
+	else
+	{
+		m_valid = false;
+		return false;
+	}
+	if (target < 0 || static_cast<uint64_t>(target) > m_size)
+	{
+		m_valid = false;
+		return false;
+	}
+	m_pos = static_cast<size_t>(target);
+	return true;
+}
+
+int MemoryOLEStreamReader::tell() const { return static_cast<int>(m_pos); }
+
+size_t MemoryOLEStreamReader::size() const { return m_size; }
+
+bool MemoryOLEStreamReader::read(wvWare::U8* buffer, size_t length)
+{
+	if (length == 0)
+		return true;
+	if (!buffer || m_pos + length > m_size)
+	{
+		m_valid = false;
+		return false;
+	}
+	memcpy(buffer, m_ptr + m_pos, length);
+	m_pos += length;
+	return true;
+}
+
+wvWare::U8 MemoryOLEStreamReader::readU8()
+{
+	wvWare::U8 v = 0;
+	read(&v, 1);
+	return v;
+}
+
+wvWare::S8 MemoryOLEStreamReader::readS8()
+{
+	return static_cast<wvWare::S8>(readU8());
+}
+
+wvWare::U16 MemoryOLEStreamReader::readU16()
+{
+	wvWare::U8 b[2] = {0, 0};
+	read(b, 2);
+	return static_cast<wvWare::U16>(b[0]) | (static_cast<wvWare::U16>(b[1]) << 8);
+}
+
+wvWare::S16 MemoryOLEStreamReader::readS16()
+{
+	return static_cast<wvWare::S16>(readU16());
+}
+
+wvWare::U32 MemoryOLEStreamReader::readU32()
+{
+	wvWare::U8 b[4] = {0, 0, 0, 0};
+	read(b, 4);
+	return static_cast<wvWare::U32>(b[0]) |
+	       (static_cast<wvWare::U32>(b[1]) << 8) |
+	       (static_cast<wvWare::U32>(b[2]) << 16) |
+	       (static_cast<wvWare::U32>(b[3]) << 24);
+}
+
+wvWare::S32 MemoryOLEStreamReader::readS32()
+{
+	return static_cast<wvWare::S32>(readU32());
 }

@@ -32,6 +32,7 @@ class DOCParser
 		void setVerboseLogging(bool verbose);
 		void setLogStream(std::ostream& log_stream);
 		void setImageParserCallback(doctotext::ImageParserCallback callback, void* user_data = NULL);
+		void setPassword(const std::string& password);
 		bool isDOC();
 		void getLinks(std::vector<Link>& links);
 		std::string plainText(const FormattingStyle& formatting);

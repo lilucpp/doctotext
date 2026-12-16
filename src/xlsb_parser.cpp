@@ -84,6 +84,8 @@ struct XLSBParser::Implementation
 
 	bool m_error;
 	bool m_encrypted;
+	bool m_has_password;
+	std::string m_password;
 	const char* m_buffer;
 	size_t m_buffer_size;
 	std::string m_file_name;
@@ -661,7 +663,8 @@ struct XLSBParser::Implementation
 		if (m_decrypted_zip.empty() && !hasZipMagicHeader())
 		{
 			OffCryptoResult dec_res = try_decrypt_offcrypto_source(
-				m_file_name, m_buffer, m_buffer_size, m_decrypted_zip, m_verbose_logging ? m_log_stream : NULL);
+				m_file_name, m_buffer, m_buffer_size, m_decrypted_zip, m_verbose_logging ? m_log_stream : NULL,
+				m_has_password ? m_password.c_str() : NULL);
 			if (dec_res == OFFCRYPTO_NEEDS_PASSWORD)
 			{
 				if (log_messages)
@@ -710,6 +713,7 @@ XLSBParser::XLSBParser(const std::string& file_name)
 	impl = new Implementation();
 	impl->m_error = false;
 	impl->m_encrypted = false;
+	impl->m_has_password = false;
 	impl->m_file_name = file_name;
 	impl->m_verbose_logging = false;
 	impl->m_log_stream = &std::cerr;
@@ -722,6 +726,7 @@ XLSBParser::XLSBParser(const char *buffer, size_t size)
 	impl = new Implementation();
 	impl->m_error = false;
 	impl->m_encrypted = false;
+	impl->m_has_password = false;
 	impl->m_file_name = "Memory buffer";
 	impl->m_verbose_logging = false;
 	impl->m_log_stream = &std::cerr;
@@ -742,6 +747,13 @@ void XLSBParser::setVerboseLogging(bool verbose)
 void XLSBParser::setLogStream(std::ostream& log_stream)
 {
 	impl->m_log_stream = &log_stream;
+}
+
+void XLSBParser::setPassword(const std::string& password)
+{
+	impl->m_password = password;
+	impl->m_has_password = true;
+	std::string().swap(impl->m_decrypted_zip);
 }
 
 bool XLSBParser::isXLSB()

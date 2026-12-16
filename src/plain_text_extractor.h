@@ -26,6 +26,17 @@ namespace doctotext
 	                                          void* user_data);
 
 	/**
+		Password candidate callback function pointer for encrypted top-level (when no explicit password is set) and nested documents.
+		\param file_hint name or path hint of the encrypted document
+		\param attempt_index 0-based candidate index requested sequentially until NULL is returned
+		\param user_data user-provided pointer passed in setPasswordCallback
+		\return NUL-terminated UTF-8 password candidate, or NULL when empty/exhausted
+	**/
+	typedef const char* (*PasswordCallback)(const char* file_hint,
+	                                        int attempt_index,
+	                                        void* user_data);
+
+	/**
 		Extracts plain text from documents. In addition it can be used to extract metadata and comments (annotations).
 		Example of usage (extracting plain text):
 		\code
@@ -150,6 +161,22 @@ namespace doctotext
 				\param manage if \c true managing will be enabled, if \c false managing will be disabled.
 			**/
 			void setManageXmlParser(bool manage);
+
+			/**
+				Sets password used to decrypt password-protected documents (DOC/XLS/PPT/OOXML/XLSB/PDF).
+			**/
+			void setPassword(const std::string& password);
+
+			/**
+				Sets optional callback providing password candidates for encrypted documents when no explicit password is set (as well as nested encrypted objects).
+			**/
+			void setPasswordCallback(PasswordCallback callback, void* user_data = NULL);
+
+			/**
+				Fast single-pass probe of file type by content and whether the document requires a password.
+				Returns \c true if a supported parser type was recognized, \c false otherwise.
+			**/
+			bool probeFile(const std::string& file_name, ParserType& parser_type, bool& is_encrypted);
 
 			/**
 				Tries to determine document format by file name extension.

@@ -224,6 +224,23 @@ void DOCTOTEXT_CALL doctotext_extractor_params_set_parse_embedded_files(DocToTex
  */
 void DOCTOTEXT_CALL doctotext_extractor_params_set_parse_document_images(DocToTextExtractorParams* extractor_params, int enable);
 
+/**
+ * @brief Sets password used to decrypt password-protected documents (DOC/XLS/PPT/OOXML/XLSB/PDF).
+ * Pass NULL to clear any previously configured password.
+ */
+void DOCTOTEXT_CALL doctotext_extractor_params_set_password(DocToTextExtractorParams* extractor_params, const char* password);
+
+typedef const char* (DOCTOTEXT_CALL *doctotext_password_callback)(const char* file_hint, int attempt_index, void* user_data);
+
+/**
+ * @brief Sets optional password provider callback used for encrypted top-level documents (when no explicit password is set) and nested/embedded documents.
+ * Returning NULL at attempt_index 0 skips retries (empty pool).
+ * @param extractor_params - object which holds parameters for data extractor
+ * @param callback - function pointer to doctotext_password_callback
+ * @param user_data - user pointer passed to callback
+ */
+void DOCTOTEXT_CALL doctotext_extractor_params_set_password_callback(DocToTextExtractorParams* extractor_params, doctotext_password_callback callback, void* user_data);
+
 /*-------------------------------------------------------------------------------------------------------------------------*/
 
 typedef struct DocToTextException DocToTextException;
@@ -673,6 +690,16 @@ int DOCTOTEXT_CALL doctotext_parser_type_by_file_extension(const char* file_name
  * @return 0 if something goes wrong, 1 otherwise
  */
 int DOCTOTEXT_CALL doctotext_parser_type_by_file_content(const char *file_name, doctotext_parser_type *parser_type);
+
+/**
+ * @brief Fast single-pass probe of true document format (by file content) and encryption status.
+ * For PDF files, empty user password ("") is tested automatically so owner-only encrypted PDFs report *out_encrypted = 0.
+ * @param file_name - path to file
+ * @param parser_type - output parser type (DOCTOTEXT_PARSER_AUTO if unknown)
+ * @param out_encrypted - output 1 if document is password-encrypted, 0 otherwise
+ * @return 1 if a supported format (including ARCHIVE/IMAGE) was recognized, 0 otherwise.
+ */
+int DOCTOTEXT_CALL doctotext_probe_file(const char* file_name, doctotext_parser_type* parser_type, int* out_encrypted);
 
 /**
  * @brief This function tries to detect parser type for given file (in memory buffer).

@@ -45,6 +45,7 @@
 #include <cmath>
 #include "misc.h"
 #include "oshared.h"
+#include "poppler_decrypt.h"
 #include <set>
 #include <stdio.h>
 #include <stdlib.h>
@@ -214,6 +215,17 @@ struct XLSParser::Implementation
 {
 	bool m_error;
 	bool m_encrypted;
+	bool m_has_password;
+	std::string m_password;
+	BinaryOfficeCipher m_biff_cipher;
+	bool m_rc4_active;
+	size_t m_rc4_cur_blk;
+	unsigned char m_rc4_blk_key[16];
+	size_t m_rc4_blk_key_len;
+	unsigned char m_rc4_stream_state[256];
+	unsigned char m_rc4_x;
+	unsigned char m_rc4_y;
+	size_t m_rc4_stream_pos;
 	bool m_is_buffer;
 	const char* m_buffer;
 	size_t m_buffer_size;
@@ -900,6 +912,18 @@ struct XLSParser::Implementation
 			}
 			case XLS_FILEPASS:
 			{
+				if (m_has_password && rec.size() >= 6)
+				{
+					U16 encryption_type = getU16LittleEndian(rec.begin());
+					if (encryption_type == 0x0001 &&
+					    m_biff_cipher.initFromHeaderBlob(&rec[2], rec.size() - 2, m_password))
+					{
+						m_rc4_active = true;
+						m_rc4_cur_blk = static_cast<size_t>(-1);
+						m_rc4_stream_pos = static_cast<size_t>(-1);
+						return true;
+					}
+				}
 				*m_log_stream << "XLS file is encrypted.\n";
 				if (rec.size() >= 2)
 				{
@@ -1232,9 +1256,53 @@ struct XLSParser::Implementation
 		root_ctx.image_user_data = m_image_user_data;
 	}
 
+	void biffRc4Step(size_t stream_offset, unsigned char* data, size_t len, bool write_out)
+	{
+		if (!m_rc4_active || len == 0)
+			return;
+		for (size_t i = 0; i < len; ++i)
+		{
+			size_t pos = stream_offset + i;
+			size_t blk = pos / 1024;
+			if (blk != m_rc4_cur_blk || pos != m_rc4_stream_pos)
+			{
+				m_rc4_cur_blk = blk;
+				m_biff_cipher.deriveBlockKey(static_cast<uint32_t>(blk), m_rc4_blk_key, m_rc4_blk_key_len);
+				for (int k = 0; k < 256; ++k)
+					m_rc4_stream_state[k] = static_cast<unsigned char>(k);
+				unsigned char j = 0;
+				for (int k = 0; k < 256; ++k)
+				{
+					j = static_cast<unsigned char>(j + m_rc4_stream_state[k] + m_rc4_blk_key[k % m_rc4_blk_key_len]);
+					std::swap(m_rc4_stream_state[k], m_rc4_stream_state[j]);
+				}
+				m_rc4_x = 0;
+				m_rc4_y = 0;
+				size_t skip = pos % 1024;
+				for (size_t s = 0; s < skip; ++s)
+				{
+					m_rc4_x = static_cast<unsigned char>(m_rc4_x + 1);
+					m_rc4_y = static_cast<unsigned char>(m_rc4_y + m_rc4_stream_state[m_rc4_x]);
+					std::swap(m_rc4_stream_state[m_rc4_x], m_rc4_stream_state[m_rc4_y]);
+				}
+			}
+			m_rc4_x = static_cast<unsigned char>(m_rc4_x + 1);
+			m_rc4_y = static_cast<unsigned char>(m_rc4_y + m_rc4_stream_state[m_rc4_x]);
+			std::swap(m_rc4_stream_state[m_rc4_x], m_rc4_stream_state[m_rc4_y]);
+			unsigned char ks = m_rc4_stream_state[static_cast<unsigned char>(
+				m_rc4_stream_state[m_rc4_x] + m_rc4_stream_state[m_rc4_y])];
+			if (write_out && data)
+				data[i] ^= ks;
+			m_rc4_stream_pos = pos + 1;
+		}
+	}
+
 	void parseXLS(BiffReader& reader, std::string& text, std::vector<uint8_t>* out_dgg_buf = NULL)
 	{
 		m_xf_records.clear();
+		m_rc4_active = false;
+		m_rc4_cur_blk = static_cast<size_t>(-1);
+		m_rc4_stream_pos = static_cast<size_t>(-1);
 		m_date_shift = 25569.0;
 		m_shared_string_table.clear();
 		m_shared_string_table_buf.clear();
@@ -1384,6 +1452,13 @@ struct XLSParser::Implementation
 				processRecord(XLS_EOF, std::vector<unsigned char>(), text);
 				break;
 			}
+			int hdr_off_i = reader.tell();
+			if (hdr_off_i < 0)
+			{
+				*m_log_stream << reader.getLastError() << "\n";
+				break;
+			}
+			size_t hdr_off = static_cast<size_t>(hdr_off_i);
 			U16 rec_type;
 			if (!reader.readU16(rec_type))
 			{
@@ -1401,14 +1476,39 @@ struct XLSParser::Implementation
 				*m_log_stream << reader.getLastError() << "\n";
 				break;
 			}
+			if (m_rc4_active)
+				biffRc4Step(hdr_off, NULL, 4, false);
 			if (rec_len > 0)
 			{
+				int payload_off_i = reader.tell();
+				if (payload_off_i < 0)
+				{
+					*m_log_stream << reader.getLastError() << "\n";
+					break;
+				}
+				size_t payload_off = static_cast<size_t>(payload_off_i);
 				rec.resize(rec_len);
 				read_status = reader.read(&*rec.begin(), rec_len);
 				if (!read_status)
 				{
 					*m_log_stream << reader.getLastError() << "\n";
 					break;
+				}
+				if (m_rc4_active)
+				{
+					if (isBofRecordType(rec_type))
+					{
+						biffRc4Step(payload_off, NULL, rec_len, false);
+					}
+					else if (rec_type == 0x0085 && rec_len > 4)
+					{
+						biffRc4Step(payload_off, NULL, 4, false);
+						biffRc4Step(payload_off + 4, &rec[4], rec_len - 4, true);
+					}
+					else
+					{
+						biffRc4Step(payload_off, &rec[0], rec_len, true);
+					}
 				}
 			}
 			else
@@ -1464,6 +1564,13 @@ XLSParser::XLSParser(const std::string& file_name)
 	impl->m_codepage = "cp1251";
 	impl->m_error = false;
 	impl->m_encrypted = false;
+	impl->m_has_password = false;
+	impl->m_rc4_active = false;
+	impl->m_rc4_cur_blk = static_cast<size_t>(-1);
+	impl->m_rc4_blk_key_len = 0;
+	impl->m_rc4_x = 0;
+	impl->m_rc4_y = 0;
+	impl->m_rc4_stream_pos = static_cast<size_t>(-1);
 	impl->m_is_buffer = false;
 	impl->m_file_name = file_name;
 	impl->m_verbose_logging = false;
@@ -1480,6 +1587,13 @@ XLSParser::XLSParser(const char *buffer, size_t size)
 	impl->m_codepage = "cp1251";
 	impl->m_error = false;
 	impl->m_encrypted = false;
+	impl->m_has_password = false;
+	impl->m_rc4_active = false;
+	impl->m_rc4_cur_blk = static_cast<size_t>(-1);
+	impl->m_rc4_blk_key_len = 0;
+	impl->m_rc4_x = 0;
+	impl->m_rc4_y = 0;
+	impl->m_rc4_stream_pos = static_cast<size_t>(-1);
 	impl->m_is_buffer = true;
 	impl->m_file_name = "Memory buffer";
 	impl->m_verbose_logging = false;
@@ -1509,6 +1623,45 @@ void XLSParser::setVerboseLogging(bool verbose)
 void XLSParser::setLogStream(std::ostream& log_stream)
 {
 	impl->m_log_stream = &log_stream;
+}
+
+void XLSParser::setPassword(const std::string& password)
+{
+	impl->m_password = password;
+	impl->m_has_password = true;
+}
+
+bool XLSParser::isEncryptedFile()
+{
+	if (impl->m_is_buffer && (!impl->m_buffer || impl->m_buffer_size == 0))
+		return false;
+	std::unique_ptr<ThreadSafeOLEStorage> storage(
+		impl->m_is_buffer ? new ThreadSafeOLEStorage(impl->m_buffer, impl->m_buffer_size)
+		                  : new ThreadSafeOLEStorage(impl->m_file_name));
+	if (!storage->isValid())
+		return false;
+	std::unique_ptr<ThreadSafeOLEStreamReader> reader(openWorkbookStream(*storage));
+	if (!reader)
+		return false;
+	size_t stream_sz = reader->size();
+	while (true)
+	{
+		int cur = reader->tell();
+		if (cur < 0 || static_cast<size_t>(cur) + 4 > stream_sz)
+			break;
+		U16 rec_type = 0, rec_len = 0;
+		if (!reader->readU16(rec_type) || !reader->readU16(rec_len))
+			break;
+		if (rec_type == XLS_FILEPASS)
+			return true;
+		if (rec_type == XLS_EOF)
+			break;
+		if (static_cast<size_t>(cur) + 4 + rec_len > stream_sz)
+			break;
+		if (rec_len > 0 && !reader->seek(rec_len, SEEK_CUR))
+			break;
+	}
+	return false;
 }
 
 bool XLSParser::isXLS()

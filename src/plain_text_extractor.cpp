@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cstring>
 #include "doc_parser.h"
+#include "embedded_object_extractor.h"
 #include "eml_parser.h"
 #include "html_parser.h"
 #include "iwork_parser.h"
@@ -62,6 +63,8 @@
 #include "xls_parser.h"
 #include "xlsb_parser.h"
 #include "txt_parser.h"
+#include "oshared.h"
+#include "thread_safe_ole_storage.h"
 
 using namespace doctotext;
 
@@ -80,8 +83,29 @@ struct PlainTextExtractor::Implementation
 	ImageParserCallback m_image_callback;
 	void* m_image_user_data;
 	bool m_is_encrypted;
+	bool m_has_password;
+	std::string m_password;
+	PasswordCallback m_password_callback;
+	void* m_password_user_data;
 	PlainTextExtractor* m_interf;
 	ODFOOXMLParser* m_probed_odfooxml;
+
+	EmbeddedExtractionContext buildEmbeddedContext() const
+	{
+		EmbeddedExtractionContext ctx;
+		ctx.formatting = m_formatting_style;
+		ctx.xml_parse_mode = m_xml_parse_mode;
+		ctx.manage_xml_parser = m_manage_xml_parser;
+		ctx.verbose_logging = m_verbose_logging;
+		ctx.log_stream = m_log_stream;
+		ctx.image_callback = m_image_callback;
+		ctx.image_user_data = m_image_user_data;
+		ctx.has_password = m_has_password;
+		ctx.password = m_password;
+		ctx.password_callback = m_password_callback;
+		ctx.password_user_data = m_password_user_data;
+		return ctx;
+	}
 
 	ODFOOXMLParser* consumeProbedOdf()
 	{
@@ -105,6 +129,107 @@ struct PlainTextExtractor::Implementation
 		ScopedProbedOdf(const ScopedProbedOdf&) = delete;
 		ScopedProbedOdf& operator=(const ScopedProbedOdf&) = delete;
 	};
+
+	static void secureZeroString(std::string& s)
+	{
+		volatile char* p = s.empty() ? NULL : &s[0];
+		for (size_t i = 0; i < s.size(); ++i)
+			p[i] = '\0';
+		s.clear();
+	}
+
+	struct ScopedImplPassword
+	{
+		Implementation* impl;
+		EmbeddedExtractionContext& outer_ctx;
+		bool prev_impl_has_pw;
+		std::string prev_impl_pw;
+		bool prev_ctx_has_pw;
+		std::string prev_ctx_pw;
+
+		ScopedImplPassword(Implementation* i, EmbeddedExtractionContext& ctx, const std::string& pw)
+			: impl(i),
+			  outer_ctx(ctx),
+			  prev_impl_has_pw(i->m_has_password),
+			  prev_impl_pw(i->m_password),
+			  prev_ctx_has_pw(ctx.has_password),
+			  prev_ctx_pw(ctx.password)
+		{
+			impl->m_has_password = true;
+			impl->m_password = pw;
+			outer_ctx.has_password = true;
+			outer_ctx.password = pw;
+		}
+		~ScopedImplPassword()
+		{
+			secureZeroString(impl->m_password);
+			secureZeroString(outer_ctx.password);
+			impl->m_has_password = prev_impl_has_pw;
+			impl->m_password = prev_impl_pw;
+			outer_ctx.has_password = prev_ctx_has_pw;
+			outer_ctx.password = prev_ctx_pw;
+			secureZeroString(prev_impl_pw);
+			secureZeroString(prev_ctx_pw);
+		}
+		ScopedImplPassword(const ScopedImplPassword&) = delete;
+		ScopedImplPassword& operator=(const ScopedImplPassword&) = delete;
+	};
+
+	bool runSingleParser(ParserType parser_type,
+	                     const std::string* file_name,
+	                     const char* buffer,
+	                     size_t size,
+	                     std::string& text);
+
+	template <typename RunFn>
+	bool runWithFallbackAndPasswordRetry(ParserType parser_type,
+	                                     bool fallback,
+	                                     const std::string& file_hint,
+	                                     std::string& text,
+	                                     RunFn run_once,
+	                                     bool& out_fallback_needed)
+	{
+		out_fallback_needed = false;
+		m_is_encrypted = false;
+		m_attachments.clear();
+
+		// Only run top-level dictionary retries outside embedded extraction so nested callers do not multiply attempts.
+		const bool is_top_level = (EmbeddedExtractionContext::current() == NULL);
+		EmbeddedExtractionContext outer_ctx = buildEmbeddedContext();
+		EmbeddedExtractionContext::ScopedContext outer_tls_scope(outer_ctx);
+
+		bool error = run_once(text);
+		if (error && m_is_encrypted && is_top_level && !m_has_password && m_password_callback != NULL)
+		{
+			static const int kMaxTopLevelCandidates = 10000;
+			const char* hint = file_hint.empty() ? "document" : file_hint.c_str();
+			for (int i = 0; i < kMaxTopLevelCandidates; ++i)
+			{
+				const char* cand = m_password_callback(hint, i, m_password_user_data);
+				if (cand == NULL)
+					break;
+				std::string cand_str(cand);
+				text.clear();
+				m_attachments.clear();
+				m_links.clear();
+				m_is_encrypted = false;
+				ScopedImplPassword pw_guard(this, outer_ctx, cand_str);
+				bool matched = !run_once(text);
+				secureZeroString(cand_str);
+				if (matched)
+					return true;
+			}
+			m_is_encrypted = true;
+			return false;
+		}
+
+		if (error && fallback && !m_is_encrypted &&
+		    parser_type != PARSER_ARCHIVE && parser_type != PARSER_IMAGE)
+		{
+			out_fallback_needed = true;
+		}
+		return !error;
+	}
 
 	bool isRTF(RTFParser& rtf, bool& error, ParserType& parser_type)
 	{
@@ -353,6 +478,8 @@ struct PlainTextExtractor::Implementation
 			odfooxml.setManageXmlParser(false);
 		if (m_image_callback && m_formatting_style.parse_document_images)
 			odfooxml.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			odfooxml.setPassword(m_password);
 		*m_log_stream << "Using ODF/OOXML parser.\n";
 		text = odfooxml.plainText(m_xml_parse_mode, m_formatting_style);
 		if (odfooxml.encrypted())
@@ -370,6 +497,8 @@ struct PlainTextExtractor::Implementation
 			xls.setLogStream(*m_log_stream);
 		if (m_image_callback && m_formatting_style.parse_document_images)
 			xls.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			xls.setPassword(m_password);
 		*m_log_stream << "Using XLS parser.\n";
 		text = xls.plainText(m_formatting_style);
 		if (xls.encrypted())
@@ -388,6 +517,8 @@ struct PlainTextExtractor::Implementation
 		*m_log_stream << "Using DOC parser.\n";
 		if (m_image_callback && m_formatting_style.parse_document_images)
 			doc.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			doc.setPassword(m_password);
 		text = doc.plainText(m_formatting_style);
 		if (doc.encrypted())
 			m_is_encrypted = true;
@@ -404,6 +535,8 @@ struct PlainTextExtractor::Implementation
 			ppt.setLogStream(*m_log_stream);
 		if (m_image_callback && m_formatting_style.parse_document_images)
 			ppt.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			ppt.setPassword(m_password);
 		*m_log_stream << "Using PPT parser.\n";
 		text = ppt.plainText(m_formatting_style);
 		if (ppt.encrypted())
@@ -447,6 +580,8 @@ struct PlainTextExtractor::Implementation
 			xlsb.setVerboseLogging(true);
 		if (m_log_stream != &std::cerr)
 			xlsb.setLogStream(*m_log_stream);
+		if (m_has_password)
+			xlsb.setPassword(m_password);
 		*m_log_stream << "Using XLSB parser.\n";
 		text = xlsb.plainText(m_formatting_style);
 		if (xlsb.encrypted())
@@ -464,6 +599,8 @@ struct PlainTextExtractor::Implementation
 			pdf.setLogStream(*m_log_stream);
 		if (m_image_callback && m_formatting_style.parse_document_images)
 			pdf.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			pdf.setPassword(m_password);
 		*m_log_stream << "Using PDF parser.\n";
 		text = pdf.plainText(m_formatting_style);
 		if (pdf.encrypted())
@@ -633,6 +770,8 @@ struct PlainTextExtractor::Implementation
 			xlsb.setVerboseLogging(true);
 		if (m_log_stream != &std::cerr)
 			xlsb.setLogStream(*m_log_stream);
+		if (m_has_password)
+			xlsb.setPassword(m_password);
 		*m_log_stream << "Using XLSB parser.\n";
 		metadata = xlsb.metaData();
 		if (xlsb.encrypted())
@@ -703,11 +842,15 @@ PlainTextExtractor::PlainTextExtractor(ParserType parser_type)
 	impl->m_image_callback = NULL;
 	impl->m_image_user_data = NULL;
 	impl->m_is_encrypted = false;
+	impl->m_has_password = false;
+	impl->m_password_callback = NULL;
+	impl->m_password_user_data = NULL;
 	impl->m_probed_odfooxml = NULL;
 }
 
 PlainTextExtractor::~PlainTextExtractor()
 {
+	Implementation::secureZeroString(impl->m_password);
 	delete impl;
 }
 
@@ -758,6 +901,68 @@ void PlainTextExtractor::setXmlParseMode(XmlParseMode mode)
 void PlainTextExtractor::setManageXmlParser(bool manage)
 {
 	impl->m_manage_xml_parser = manage;
+}
+
+void PlainTextExtractor::setPassword(const std::string& password)
+{
+	impl->m_password = password;
+	impl->m_has_password = true;
+}
+
+void PlainTextExtractor::setPasswordCallback(PasswordCallback callback, void* user_data)
+{
+	impl->m_password_callback = callback;
+	impl->m_password_user_data = user_data;
+}
+
+bool PlainTextExtractor::probeFile(const std::string& file_name, ParserType& parser_type, bool& is_encrypted)
+{
+	parser_type = PARSER_AUTO;
+	is_encrypted = false;
+	std::unique_ptr<ODFOOXMLParser> probed_ooxml;
+	if (!impl->detectByContent(&file_name, NULL, 0, parser_type, &probed_ooxml))
+		return false;
+
+	switch (parser_type)
+	{
+		case PARSER_ODF_OOXML:
+			is_encrypted = probed_ooxml ? probed_ooxml->encrypted() : false;
+			break;
+		case PARSER_XLSB:
+		{
+			std::string unused_zip;
+			is_encrypted = (try_decrypt_offcrypto_source(file_name, NULL, 0, unused_zip, NULL) == OFFCRYPTO_NEEDS_PASSWORD);
+			break;
+		}
+		case PARSER_DOC:
+		{
+			ThreadSafeOLEStorage storage(file_name);
+			is_encrypted = storage.isValid() && is_encrypted_doc_ole(storage);
+			break;
+		}
+		case PARSER_PPT:
+		{
+			ThreadSafeOLEStorage storage(file_name);
+			is_encrypted = storage.isValid() && is_encrypted_ppt_ole(storage);
+			break;
+		}
+		case PARSER_XLS:
+		{
+			XLSParser xls(file_name);
+			is_encrypted = xls.isEncryptedFile();
+			break;
+		}
+		case PARSER_PDF:
+		{
+			PDFParser pdf(file_name);
+			is_encrypted = pdf.isEncryptedFile();
+			break;
+		}
+		default:
+			is_encrypted = false;
+			break;
+	}
+	return true;
 }
 
 PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(const std::string& file_name)
@@ -1082,135 +1287,136 @@ bool PlainTextExtractor::processFile(const char* buffer, size_t size, std::strin
 	return processFile(parser_type, fallback, buffer, size, text);
 }
 
-bool PlainTextExtractor::processFile(ParserType parser_type, bool fallback, const std::string& file_name, std::string& text)
+bool PlainTextExtractor::Implementation::runSingleParser(ParserType parser_type,
+                                                         const std::string* file_name,
+                                                         const char* buffer,
+                                                         size_t size,
+                                                         std::string& text)
 {
-	impl->m_is_encrypted = false;
-	if (parser_type == PARSER_AUTO)
-		return processFile(file_name, text);
-	impl->m_attachments.clear();
-
-	bool error = true;
 	switch (parser_type)
 	{
 		case PARSER_RTF:
 		{
-			RTFParser rtf(file_name);
-			error = impl->parseRTF(rtf, text);
-			break;
+			std::unique_ptr<RTFParser> rtf = makeProbeParser<RTFParser>(file_name, buffer, size);
+			return parseRTF(*rtf, text);
 		}
 		case PARSER_ODF_OOXML:
 		{
-			if (ODFOOXMLParser* probed = impl->consumeProbedOdf())
-				error = impl->parseODFOOXML(*probed, text);
-			else
-			{
-				ODFOOXMLParser odfooxml(file_name);
-				error = impl->parseODFOOXML(odfooxml, text);
-			}
-			break;
+			if (ODFOOXMLParser* probed = consumeProbedOdf())
+				return parseODFOOXML(*probed, text);
+			std::unique_ptr<ODFOOXMLParser> odfooxml = makeProbeParser<ODFOOXMLParser>(file_name, buffer, size);
+			return parseODFOOXML(*odfooxml, text);
 		}
 		case PARSER_XLS:
 		{
-			XLSParser xls(file_name);
-			error = impl->parseXLS(xls, text);
-			break;
+			std::unique_ptr<XLSParser> xls = makeProbeParser<XLSParser>(file_name, buffer, size);
+			return parseXLS(*xls, text);
 		}
 		case PARSER_DOC:
 		{
-			DOCParser doc(file_name);
-			error = impl->parseDOC(doc, text);
-			break;
+			std::unique_ptr<DOCParser> doc = makeProbeParser<DOCParser>(file_name, buffer, size);
+			return parseDOC(*doc, text);
 		}
 		case PARSER_PPT:
 		{
-			PPTParser ppt(file_name);
-			error = impl->parsePPT(ppt, text);
-			break;
+			std::unique_ptr<PPTParser> ppt = makeProbeParser<PPTParser>(file_name, buffer, size);
+			return parsePPT(*ppt, text);
 		}
 		case PARSER_HTML:
 		{
-			HTMLParser html(file_name);
-			error = impl->parseHTML(html, text);
-			break;
+			std::unique_ptr<HTMLParser> html = makeProbeParser<HTMLParser>(file_name, buffer, size);
+			return parseHTML(*html, text);
 		}
 		case PARSER_IWORK:
 		{
-			IWorkParser iwork(file_name);
-			error = impl->parseIWork(iwork, text);
-			break;
+			std::unique_ptr<IWorkParser> iwork = makeProbeParser<IWorkParser>(file_name, buffer, size);
+			return parseIWork(*iwork, text);
 		}
 		case PARSER_XLSB:
 		{
-			XLSBParser xlsb(file_name);
-			error = impl->parseXLSB(xlsb, text);
-			break;
+			std::unique_ptr<XLSBParser> xlsb = makeProbeParser<XLSBParser>(file_name, buffer, size);
+			return parseXLSB(*xlsb, text);
 		}
 		case PARSER_PDF:
 		{
-			PDFParser pdf(file_name);
-			error = impl->parsePDF(pdf, text);
-			break;
+			std::unique_ptr<PDFParser> pdf = makeProbeParser<PDFParser>(file_name, buffer, size);
+			return parsePDF(*pdf, text);
 		}
 		case PARSER_TXT:
 		{
-			TXTParser txt(file_name);
-			error = impl->parseTXT(txt, text);
-			break;
+			std::unique_ptr<TXTParser> txt = makeProbeParser<TXTParser>(file_name, buffer, size);
+			return parseTXT(*txt, text);
 		}
 		case PARSER_EML:
 		{
-			EMLParser eml(file_name);
-			error = impl->parseEML(eml, text);
-			break;
+			std::unique_ptr<EMLParser> eml = makeProbeParser<EMLParser>(file_name, buffer, size);
+			return parseEML(*eml, text);
 		}
 		case PARSER_ODFXML:
 		{
-			ODFXMLParser odfxml(file_name);
-			error = impl->parseODFXML(odfxml, text);
-			break;
+			std::unique_ptr<ODFXMLParser> odfxml = makeProbeParser<ODFXMLParser>(file_name, buffer, size);
+			return parseODFXML(*odfxml, text);
 		}
 		case PARSER_IMAGE:
 		{
-			if (impl->m_image_callback)
+			if (!m_image_callback)
 			{
-				std::ifstream ifs(file_name.c_str(), std::ios::binary);
+				*m_log_stream << "Image format detected, but no ImageParserCallback set.\n";
+				return true;
+			}
+			if (file_name)
+			{
+				std::ifstream ifs(file_name->c_str(), std::ios::binary);
 				if (!ifs)
-				{
-					error = true;
-					break;
-				}
+					return true;
 				std::vector<char> img_buf((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-				text = impl->m_image_callback(file_name, img_buf.data(), img_buf.size(), impl->m_image_user_data);
-				error = false;
+				text = m_image_callback(*file_name, img_buf.data(), img_buf.size(), m_image_user_data);
 			}
 			else
 			{
-				*impl->m_log_stream << "Image format detected, but no ImageParserCallback set.\n";
-				error = true;
+				text = m_image_callback("image_buffer", buffer, size, m_image_user_data);
 			}
-			break;
+			return false;
 		}
 		case PARSER_ARCHIVE:
 		{
-			logArchiveUnsupported(*impl->m_log_stream, false);
-			error = true;
-			break;
+			logArchiveUnsupported(*m_log_stream, false);
+			return true;
 		}
+		case PARSER_AUTO:
+			return true;
 	}
+	return true;
+}
 
-	if (error && fallback && !impl->m_is_encrypted &&
-	    parser_type != PARSER_ARCHIVE && parser_type != PARSER_IMAGE)
+bool PlainTextExtractor::processFile(ParserType parser_type, bool fallback, const std::string& file_name, std::string& text)
+{
+	if (parser_type == PARSER_AUTO)
+		return processFile(file_name, text);
+
+	bool fallback_needed = false;
+	bool ok = impl->runWithFallbackAndPasswordRetry(
+		parser_type,
+		fallback,
+		file_name,
+		text,
+		[&](std::string& out_text) {
+			return impl->runSingleParser(parser_type, &file_name, NULL, 0, out_text);
+		},
+		fallback_needed);
+
+	if (!ok && fallback_needed)
 	{
 		*impl->m_log_stream << "It is possible that wrong parser was selected. Trying different parsers.\n";
-		ParserType parser_type;
+		ParserType detected_type;
 		std::unique_ptr<ODFOOXMLParser> probed_ooxml;
-		if (!impl->detectByContent(&file_name, NULL, 0, parser_type, &probed_ooxml))
+		if (!impl->detectByContent(&file_name, NULL, 0, detected_type, &probed_ooxml))
 			return false;
 		PlainTextExtractor::Implementation::ScopedProbedOdf scope(impl, probed_ooxml.get());
-		return processFile(parser_type, false, file_name, text);
+		return processFile(detected_type, false, file_name, text);
 	}
-		
-	return !error;
+
+	return ok;
 }
 
 bool PlainTextExtractor::processFile(ParserType parser_type, bool fallback, const char* buffer, size_t size, char*& text)
@@ -1225,126 +1431,32 @@ bool PlainTextExtractor::processFile(ParserType parser_type, bool fallback, cons
 
 bool PlainTextExtractor::processFile(ParserType parser_type, bool fallback, const char* buffer, size_t size, std::string& text)
 {
-	impl->m_is_encrypted = false;
 	if (parser_type == PARSER_AUTO)
 		return processFile(buffer, size, text);
-	impl->m_attachments.clear();
 
-	bool error = true;
-	switch (parser_type)
-	{
-		case PARSER_RTF:
-		{
-			RTFParser rtf(buffer, size);
-			error = impl->parseRTF(rtf, text);
-			break;
-		}
-		case PARSER_ODF_OOXML:
-		{
-			if (ODFOOXMLParser* probed = impl->consumeProbedOdf())
-				error = impl->parseODFOOXML(*probed, text);
-			else
-			{
-				ODFOOXMLParser odfooxml(buffer, size);
-				error = impl->parseODFOOXML(odfooxml, text);
-			}
-			break;
-		}
-		case PARSER_XLS:
-		{
-			XLSParser xls(buffer, size);
-			error = impl->parseXLS(xls, text);
-			break;
-		}
-		case PARSER_DOC:
-		{
-			DOCParser doc(buffer, size);
-			error = impl->parseDOC(doc, text);
-			break;
-		}
-		case PARSER_PPT:
-		{
-			PPTParser ppt(buffer, size);
-			error = impl->parsePPT(ppt, text);
-			break;
-		}
-		case PARSER_HTML:
-		{
-			HTMLParser html(buffer, size);
-			error = impl->parseHTML(html, text);
-			break;
-		}
-		case PARSER_IWORK:
-		{
-			IWorkParser iwork(buffer, size);
-			error = impl->parseIWork(iwork, text);
-			break;
-		}
-		case PARSER_XLSB:
-		{
-			XLSBParser xlsb(buffer, size);
-			error = impl->parseXLSB(xlsb, text);
-			break;
-		}
-		case PARSER_PDF:
-		{
-			PDFParser pdf(buffer, size);
-			error = impl->parsePDF(pdf, text);
-			break;
-		}
-		case PARSER_TXT:
-		{
-			TXTParser txt(buffer, size);
-			error = impl->parseTXT(txt, text);
-			break;
-		}
-		case PARSER_EML:
-		{
-			EMLParser eml(buffer, size);
-			error = impl->parseEML(eml, text);
-			break;
-		}
-		case PARSER_ODFXML:
-		{
-			ODFXMLParser odfxml(buffer, size);
-			error = impl->parseODFXML(odfxml, text);
-			break;
-		}
-		case PARSER_IMAGE:
-		{
-			if (impl->m_image_callback)
-			{
-				text = impl->m_image_callback("image_buffer", buffer, size, impl->m_image_user_data);
-				error = false;
-			}
-			else
-			{
-				*impl->m_log_stream << "Image format detected, but no ImageParserCallback set.\n";
-				error = true;
-			}
-			break;
-		}
-		case PARSER_ARCHIVE:
-		{
-			logArchiveUnsupported(*impl->m_log_stream, false);
-			error = true;
-			break;
-		}
-	}
+	bool fallback_needed = false;
+	bool ok = impl->runWithFallbackAndPasswordRetry(
+		parser_type,
+		fallback,
+		"buffer",
+		text,
+		[&](std::string& out_text) {
+			return impl->runSingleParser(parser_type, NULL, buffer, size, out_text);
+		},
+		fallback_needed);
 
-	if (error && fallback && !impl->m_is_encrypted &&
-	    parser_type != PARSER_ARCHIVE && parser_type != PARSER_IMAGE)
+	if (!ok && fallback_needed)
 	{
 		*impl->m_log_stream << "It is possible that wrong parser was selected. Trying different parsers.\n";
-		ParserType parser_type;
+		ParserType detected_type;
 		std::unique_ptr<ODFOOXMLParser> probed_ooxml;
-		if (!impl->detectByContent(NULL, buffer, size, parser_type, &probed_ooxml))
+		if (!impl->detectByContent(NULL, buffer, size, detected_type, &probed_ooxml))
 			return false;
 		PlainTextExtractor::Implementation::ScopedProbedOdf scope(impl, probed_ooxml.get());
-		return processFile(parser_type, false, buffer, size, text);
+		return processFile(detected_type, false, buffer, size, text);
 	}
 
-	return !error;
+	return ok;
 }
 
 bool PlainTextExtractor::processFile(ParserType parser_type, bool fallback, const char* file_name, char*& text)

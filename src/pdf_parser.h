@@ -31,7 +31,9 @@ class PDFParser
 		void setVerboseLogging(bool verbose);
 		void setLogStream(std::ostream& log_stream);
 		void setImageParserCallback(doctotext::ImageParserCallback callback, void* user_data = NULL);
+		void setPassword(const std::string& password);
 		bool isPDF();
+		bool isEncryptedFile();
 		void getLinks(std::vector<Link>& links);
 		void getAttachments(std::vector<Attachment>& attachments);
 		std::string plainText(const FormattingStyle& formatting);

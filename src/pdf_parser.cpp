@@ -3422,7 +3422,15 @@ struct PDFParser::Implementation
 									obj = new PDFArray;
 									m_stream_iterator.levelDown();
 									while (m_stream_iterator.hasNext())
-										((PDFArray*)(obj))->m_objects.push_back(createNewObjectFromStream());
+									{
+										PDFObject* elem = createNewObjectFromStream();
+										if (m_stream_iterator.getType() == null && m_stream_iterator.getDataLength() == 0)
+										{
+											delete elem;
+											break;
+										}
+										((PDFArray*)(obj))->m_objects.push_back(elem);
+									}
 									m_stream_iterator.levelUp();
 									return obj;
 								}
@@ -3442,6 +3450,8 @@ struct PDFParser::Implementation
 									while (m_stream_iterator.hasNext())
 									{
 										m_stream_iterator.getNextElement();
+										if (m_stream_iterator.getType() == null && m_stream_iterator.getDataLength() == 0)
+											break;
 										if (m_stream_iterator.getType() != name)
 											throw doctotextex::CustomException("Error while reading dictionary in stream: key is not a name");
 										std::string name = std::string(m_stream_iterator.getData() + 1, m_stream_iterator.getDataLength() - 1);
@@ -4151,7 +4161,7 @@ struct PDFParser::Implementation
 				}
 			}
 
-			void setupEncryption(bool* out_encrypted)
+			void setupEncryption(bool* out_encrypted, const char* password = NULL)
 			{
 				if (!m_got_encrypt)
 					return;
@@ -4181,8 +4191,10 @@ struct PDFParser::Implementation
 				}
 
 				PopplerPdfEncryptParams c_params = params.toCParams(m_file_id);
-				if (filter_name != "Standard" ||
-				    !poppler_decrypt_make_empty_user_key(&c_params, m_enc.m_file_key, &m_enc.m_file_key_len))
+				const int auth_ok = (password != NULL)
+					? poppler_decrypt_make_user_key(&c_params, password, strlen(password), m_enc.m_file_key, &m_enc.m_file_key_len)
+					: poppler_decrypt_make_empty_user_key(&c_params, m_enc.m_file_key, &m_enc.m_file_key_len);
+				if (filter_name != "Standard" || !auth_ok)
 				{
 					if (out_encrypted)
 						*out_encrypted = true;
@@ -4224,7 +4236,7 @@ struct PDFParser::Implementation
 			PDFStream* m_metadata;
 
 		public:
-			PDFReader(DataStream* data_stream, bool* out_encrypted = NULL)
+			PDFReader(DataStream* data_stream, bool* out_encrypted = NULL, const char* password = NULL, bool probe_encryption_only = false)
 				: m_data_stream(data_stream), m_header_offset(0), m_root_dictionary(NULL), m_info(NULL), m_metadata(NULL),
 				  m_got_info(false), m_got_root(false), m_got_encrypt(false), m_got_id(false),
 				  m_has_inline_encrypt(false), m_inline_str_algo(POPPLER_CRYPT_NONE), m_inline_stm_algo(POPPLER_CRYPT_NONE)
@@ -4236,7 +4248,9 @@ struct PDFParser::Implementation
 				try {
 					locateHeader();
 					readReferenceData();
-					setupEncryption(out_encrypted);
+					setupEncryption(out_encrypted, password);
+					if (probe_encryption_only)
+						return;
 					if (m_got_info)
 						m_info = m_info_ref->getDictionary();
 					if (m_got_root)
@@ -5899,6 +5913,21 @@ struct PDFParser::Implementation
 					ReferenceInfo* reference;
 					do
 					{
+						int peek_ch = m_data_stream->getc();
+						while (peek_ch == ' ' || peek_ch == '\t' || peek_ch == '\r' || peek_ch == '\n')
+							peek_ch = m_data_stream->getc();
+						if (peek_ch == EOF)
+							throw doctotextex::CustomException("PDF Reader: Unexpected EOF in xref table");
+						if (peek_ch == 't')
+						{
+							char kw[7] = {0};
+							kw[0] = 't';
+							if (m_data_stream->read(kw + 1, 1, 6) && memcmp(kw, "trailer", 7) == 0)
+								return;
+							throw doctotextex::CustomException("PDF Reader: Invalid keyword in xref table");
+						}
+						m_data_stream->unGetc(peek_ch);
+
 						readLine(line);
 						ptr_start = (char*)line.c_str();
 						ptr_end = ptr_start;
@@ -8025,6 +8054,8 @@ struct PDFParser::Implementation
 
 	bool m_error;
 	bool m_encrypted;
+	bool m_has_password;
+	std::string m_password;
 	DataStream* m_data_stream;
 	bool m_verbose_logging;
 	std::ostream* m_log_stream;
@@ -10180,6 +10211,7 @@ PDFParser::PDFParser(const std::string& file_name)
 		impl->m_data_stream = new FileStream(file_name);
 		impl->m_error = false;
 		impl->m_encrypted = false;
+		impl->m_has_password = false;
 		impl->m_verbose_logging = false;
 		impl->m_log_stream = &std::cerr;
 		impl->m_image_callback = NULL;
@@ -10207,6 +10239,7 @@ PDFParser::PDFParser(const char* buffer, size_t size)
 		impl->m_data_stream = new BufferStream(buffer, size);
 		impl->m_error = false;
 		impl->m_encrypted = false;
+		impl->m_has_password = false;
 		impl->m_verbose_logging = false;
 		impl->m_log_stream = &std::cerr;
 		impl->m_image_callback = NULL;
@@ -10248,6 +10281,32 @@ void PDFParser::setImageParserCallback(doctotext::ImageParserCallback callback, 
 {
 	impl->m_image_callback = callback;
 	impl->m_image_user_data = user_data;
+}
+
+void PDFParser::setPassword(const std::string& password)
+{
+	impl->m_password = password;
+	impl->m_has_password = true;
+}
+
+bool PDFParser::isEncryptedFile()
+{
+	if (!impl->m_data_stream->open())
+		return false;
+	bool is_enc = false;
+	try
+	{
+		const char* pw = impl->m_has_password ? impl->m_password.c_str() : NULL;
+		Implementation::PDFReader pdf_reader(impl->m_data_stream, &is_enc, pw, true);
+	}
+	catch (doctotextex::CustomException&)
+	{
+	}
+	catch (std::bad_alloc&)
+	{
+	}
+	impl->m_data_stream->close();
+	return is_enc;
 }
 
 bool PDFParser::isPDF()
@@ -10382,7 +10441,9 @@ std::string PDFParser::plainText(const FormattingStyle& formatting)
 		root_ctx.image_user_data = impl->m_image_user_data;
 		doctotext::EmbeddedExtractionContext::ScopedContext tls_scope(root_ctx);
 
-		Implementation::PDFReader pdf_reader(impl->m_data_stream, &impl->m_encrypted);
+		Implementation::PDFReader pdf_reader(
+			impl->m_data_stream, &impl->m_encrypted,
+			impl->m_has_password ? impl->m_password.c_str() : NULL);
 		impl->parsePagesTree(pdf_reader);
 		impl->parseFonts();
 		impl->parseText(text);
@@ -10432,7 +10493,9 @@ Metadata PDFParser::metaData()
 	}
 	try
 	{
-		Implementation::PDFReader pdf_reader(impl->m_data_stream, &impl->m_encrypted);
+		Implementation::PDFReader pdf_reader(
+			impl->m_data_stream, &impl->m_encrypted,
+			impl->m_has_password ? impl->m_password.c_str() : NULL);
 		impl->parsePagesTree(pdf_reader);
 		impl->parseMetadata(pdf_reader, metadata);
 	}

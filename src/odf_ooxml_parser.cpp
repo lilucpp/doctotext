@@ -816,9 +816,11 @@ struct ODFOOXMLParser::ExtendedImplementation
 	std::string m_decrypted_zip;
 	ODFOOXMLParser* m_interf;
 	bool m_needs_password;
+	bool m_has_password;
+	std::string m_password;
 
 	ExtendedImplementation()
-		: m_buffer(NULL), m_buffer_size(0), m_interf(NULL), m_needs_password(false)
+		: m_buffer(NULL), m_buffer_size(0), m_interf(NULL), m_needs_password(false), m_has_password(false)
 	{
 	}
 
@@ -893,7 +895,8 @@ struct ODFOOXMLParser::ExtendedImplementation
 					return false;
 				}
 				OffCryptoResult dec_res = try_decrypt_offcrypto_source(
-					m_file_name, m_buffer, m_buffer_size, m_decrypted_zip, decrypt_log);
+					m_file_name, m_buffer, m_buffer_size, m_decrypted_zip, decrypt_log,
+					m_has_password ? m_password.c_str() : NULL);
 				if (dec_res == OFFCRYPTO_NEEDS_PASSWORD)
 				{
 					out_encrypted = true;
@@ -911,7 +914,8 @@ struct ODFOOXMLParser::ExtendedImplementation
 		if (!check_header_first && m_decrypted_zip.empty())
 		{
 			OffCryptoResult dec_res = try_decrypt_offcrypto_source(
-				m_file_name, m_buffer, m_buffer_size, m_decrypted_zip, decrypt_log);
+				m_file_name, m_buffer, m_buffer_size, m_decrypted_zip, decrypt_log,
+				m_has_password ? m_password.c_str() : NULL);
 			if (dec_res == OFFCRYPTO_DECRYPTED)
 			{
 				bindZipSource(zipfile);
@@ -1055,6 +1059,14 @@ ODFOOXMLParser::~ODFOOXMLParser()
 {
 	if (extended_impl)
 		delete extended_impl;
+}
+
+void ODFOOXMLParser::setPassword(const std::string& password)
+{
+	extended_impl->m_password = password;
+	extended_impl->m_has_password = true;
+	extended_impl->m_needs_password = false;
+	extended_impl->clearDecryptedZip();
 }
 
 bool ODFOOXMLParser::isODFOOXML()

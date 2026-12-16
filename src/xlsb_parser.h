@@ -25,6 +25,7 @@ class XLSBParser
 		~XLSBParser();
 		void setVerboseLogging(bool verbose);
 		void setLogStream(std::ostream& log_stream);
+		void setPassword(const std::string& password);
 		bool isXLSB();
 		void getLinks(std::vector<Link>& links);
 		std::string plainText(const FormattingStyle& formatting);

@@ -31,6 +31,10 @@ namespace doctotext
 		std::ostream* log_stream;
 		ImageParserCallback image_callback;
 		void* image_user_data;
+		bool has_password;
+		std::string password;
+		PasswordCallback password_callback;
+		void* password_user_data;
 
 		EmbeddedExtractionContext()
 			: depth(0),
@@ -43,7 +47,10 @@ namespace doctotext
 			  verbose_logging(false),
 			  log_stream(NULL),
 			  image_callback(NULL),
-			  image_user_data(NULL)
+			  image_user_data(NULL),
+			  has_password(false),
+			  password_callback(NULL),
+			  password_user_data(NULL)
 		{
 		}
 

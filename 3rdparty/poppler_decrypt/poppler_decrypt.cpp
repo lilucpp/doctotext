@@ -218,7 +218,7 @@ bool Decrypt::makeFileKey(int encRevision, int keyLength, const GooString *owner
             memcpy(test, ownerPasswordA->c_str(), 32);
         }
         md5(test, 32, test);
-        if (encRevision == 3) {
+        if (encRevision == 3 || encRevision == 4) {
             for (i = 0; i < 50; ++i) {
                 md5(test, keyLength, test);
             }
@@ -292,7 +292,7 @@ bool Decrypt::makeFileKey2(int encRevision, int keyLength, const GooString *owne
         buf[len++] = 0xff;
     }
     md5(buf, len, fileKey);
-    if (encRevision == 3) {
+    if (encRevision == 3 || encRevision == 4) {
         for (i = 0; i < 50; ++i) {
             md5(fileKey, keyLength, fileKey);
         }
@@ -306,7 +306,7 @@ bool Decrypt::makeFileKey2(int encRevision, int keyLength, const GooString *owne
             test[i] = rc4DecryptByte(fState, &fx, &fy, userKey->getChar(i));
         }
         ok = memcmp(test, passwordPad, 32) == 0;
-    } else if (encRevision == 3) {
+    } else if (encRevision == 3 || encRevision == 4) {
         memcpy(test, userKey->c_str(), 32);
         for (i = 19; i >= 0; --i) {
             for (j = 0; j < keyLength; ++j) {
@@ -1606,12 +1606,18 @@ static void revision6Hash(const std::string &inputPassword, unsigned char *K, co
 
 } // anonymous namespace
 
-int poppler_decrypt_make_empty_user_key(const PopplerPdfEncryptParams* params,
-                                        unsigned char* file_key_out,
-                                        int* file_key_len_out)
+int poppler_decrypt_make_user_key(const PopplerPdfEncryptParams* params,
+                                  const char* password,
+                                  size_t password_len,
+                                  unsigned char* file_key_out,
+                                  int* file_key_len_out)
 {
 	if (!params || !file_key_out || !file_key_len_out)
 		return 0;
+
+	const char* pw_ptr = password ? password : "";
+	GooString pw_str(pw_ptr, password ? password_len : 0);
+	const GooString* owner_pw_ptr = (password && password_len > 0) ? &pw_str : nullptr;
 
 	if (params->r == 5 || params->r == 6)
 	{
@@ -1625,10 +1631,9 @@ int poppler_decrypt_make_empty_user_key(const PopplerPdfEncryptParams* params,
 		GooString oe_str(params->oe_val, params->oe_len);
 		GooString ue_str(params->ue_val, params->ue_len);
 		GooString id_str(params->file_id ? params->file_id : "", params->file_id ? params->file_id_len : 0);
-		GooString empty_pw("");
 		bool owner_ok = false;
 		if (!Decrypt::makeFileKey(params->r, 32, &o_str, &u_str, &oe_str, &ue_str,
-		                          params->permissions, &id_str, nullptr, &empty_pw,
+		                          params->permissions, &id_str, owner_pw_ptr, &pw_str,
 		                          file_key_out, params->encrypt_metadata != 0, &owner_ok))
 			return 0;
 		*file_key_len_out = 32;
@@ -1644,10 +1649,9 @@ int poppler_decrypt_make_empty_user_key(const PopplerPdfEncryptParams* params,
 		GooString o_str(params->o_val, params->o_len);
 		GooString u_str(params->u_val, params->u_len);
 		GooString id_str(params->file_id ? params->file_id : "", params->file_id ? params->file_id_len : 0);
-		GooString empty_pw("");
 		bool owner_ok = false;
 		if (!Decrypt::makeFileKey(params->r, params->key_length_bytes, &o_str, &u_str, nullptr, nullptr,
-		                          params->permissions, &id_str, nullptr, &empty_pw,
+		                          params->permissions, &id_str, owner_pw_ptr, &pw_str,
 		                          file_key_out, params->encrypt_metadata != 0, &owner_ok))
 			return 0;
 		*file_key_len_out = params->key_length_bytes;
@@ -1655,6 +1659,13 @@ int poppler_decrypt_make_empty_user_key(const PopplerPdfEncryptParams* params,
 	}
 
 	return 0;
+}
+
+int poppler_decrypt_make_empty_user_key(const PopplerPdfEncryptParams* params,
+                                        unsigned char* file_key_out,
+                                        int* file_key_len_out)
+{
+	return poppler_decrypt_make_user_key(params, "", 0, file_key_out, file_key_len_out);
 }
 
 static int derive_object_key(const unsigned char* file_key,
@@ -1832,6 +1843,29 @@ static void sha1HashBlock(const unsigned char blk[64], uint32_t H[5])
 	H[2] += c;
 	H[3] += d;
 	H[4] += e;
+}
+
+extern "C" void poppler_md5(const unsigned char* data, size_t len, unsigned char out16[16])
+{
+	if (!out16 || (!data && len > 0) || len > static_cast<size_t>(INT_MAX))
+		return;
+	md5(data, static_cast<int>(len), out16);
+}
+
+extern "C" int poppler_rc4_crypt(const unsigned char* key,
+                                 size_t key_len,
+                                 const unsigned char* in_data,
+                                 size_t len,
+                                 unsigned char* out_data)
+{
+	if (!key || key_len == 0 || key_len > 256 || (!in_data && len > 0) || (!out_data && len > 0))
+		return 0;
+	unsigned char rc4_state[256];
+	unsigned char x = 0, y = 0;
+	rc4InitKey(key, static_cast<int>(key_len), rc4_state);
+	for (size_t i = 0; i < len; ++i)
+		out_data[i] = rc4DecryptByte(rc4_state, &x, &y, in_data[i]);
+	return 1;
 }
 
 extern "C" void poppler_sha1(const unsigned char* data, size_t len, unsigned char out20[20])

@@ -47,6 +47,7 @@
 #include "metadata.h"
 #include "misc.h"
 #include "oshared.h"
+#include "poppler_decrypt.h"
 #include <set>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,6 +89,8 @@ struct PPTParser::Implementation
 {
 	bool m_error;
 	bool m_encrypted;
+	bool m_has_password;
+	std::string m_password;
 	std::string m_file_name;
 	bool m_verbose_logging;
 	std::ostream* m_log_stream;
@@ -120,7 +123,13 @@ struct PPTParser::Implementation
 		return (unsigned long)(*buffer) | ((unsigned long)(*(buffer +1 )) << 8L) | ((unsigned long)(*(buffer + 2)) << 16L) | ((unsigned long)(*(buffer + 3)) << 24L);
 	}
 
-	unsigned long clampRemaining(unsigned long rec_len, long end_pos, ThreadSafeOLEStreamReader& reader, bool warn_on_eof)
+	std::string getReaderError(AbstractOLEStreamReader& reader)
+	{
+		ThreadSafeOLEStreamReader* tsr = dynamic_cast<ThreadSafeOLEStreamReader*>(&reader);
+		return tsr ? tsr->getLastError() : std::string("Invalid OLE stream");
+	}
+
+	unsigned long clampRemaining(unsigned long rec_len, long end_pos, AbstractOLEStreamReader& reader, bool warn_on_eof)
 	{
 		long cur = reader.tell();
 		if (cur < 0 || cur >= end_pos)
@@ -135,7 +144,7 @@ struct PPTParser::Implementation
 		return rec_len;
 	}
 
-	void readTextCharsAtom(unsigned long rec_len, ThreadSafeOLEStreamReader& reader, std::string& text)
+	void readTextCharsAtom(unsigned long rec_len, AbstractOLEStreamReader& reader, std::string& text)
 	{
 		unsigned char buf[2];
 		unsigned long clamped = clampRemaining(rec_len, static_cast<long>(reader.size()), reader, true);
@@ -163,7 +172,7 @@ struct PPTParser::Implementation
 		text += '\n';
 	}
 
-	void readTextBytesAtom(unsigned long rec_len, ThreadSafeOLEStreamReader& reader, std::string& text)
+	void readTextBytesAtom(unsigned long rec_len, AbstractOLEStreamReader& reader, std::string& text)
 	{
 		unsigned char buf = 0;
 		unsigned long text_len = clampRemaining(rec_len, static_cast<long>(reader.size()), reader, true);
@@ -180,7 +189,7 @@ struct PPTParser::Implementation
 		text += '\n';
 	}
 
-	bool clientDataHasPlaceholder(long cd_end, ThreadSafeOLEStreamReader& reader)
+	bool clientDataHasPlaceholder(long cd_end, AbstractOLEStreamReader& reader)
 	{
 		unsigned char hdr[8];
 		while (reader.isValid() && reader.tell() + 8 <= cd_end)
@@ -196,7 +205,7 @@ struct PPTParser::Implementation
 		return false;
 	}
 
-	void parseMainMasterTextbox(long tb_end, ThreadSafeOLEStreamReader& reader, std::string& text)
+	void parseMainMasterTextbox(long tb_end, AbstractOLEStreamReader& reader, std::string& text)
 	{
 		unsigned char hdr[8];
 		while (reader.isValid() && reader.tell() + 8 <= tb_end)
@@ -217,7 +226,7 @@ struct PPTParser::Implementation
 			reader.seek(tb_end, SEEK_SET);
 	}
 
-	void parseMainMasterContainer(long end_pos, int depth, ThreadSafeOLEStreamReader& reader, std::string& text)
+	void parseMainMasterContainer(long end_pos, int depth, AbstractOLEStreamReader& reader, std::string& text)
 	{
 		if (depth > 32)
 		{
@@ -288,7 +297,7 @@ struct PPTParser::Implementation
 			reader.seek(end_pos, SEEK_SET);
 	}
 
-	void parseRecord(int rec_type, unsigned long rec_len, U16 rec_inst, ThreadSafeOLEStreamReader& reader, std::string& text)
+	void parseRecord(int rec_type, unsigned long rec_len, U16 rec_inst, AbstractOLEStreamReader& reader, std::string& text)
 	{
 		switch(rec_type)
 		{
@@ -493,12 +502,12 @@ struct PPTParser::Implementation
 		}
 		if (!reader.isValid())
 		{
-			*m_log_stream << reader.getLastError() + "\n";
+			*m_log_stream << getReaderError(reader) + "\n";
 			m_error = true;
 		}
 	}
 
-	bool oleEof(ThreadSafeOLEStreamReader& reader)
+	bool oleEof(AbstractOLEStreamReader& reader)
 	{
 		return reader.tell() == reader.size();
 	}
@@ -525,7 +534,7 @@ struct PPTParser::Implementation
 				text[i] = 13;
 	}
 
-	void parsePPT(ThreadSafeOLEStreamReader& reader, std::string& text)
+	void parsePPT(AbstractOLEStreamReader& reader, std::string& text)
 	{
 		std::vector<unsigned char> rec(8);
 		bool read_status = true;
@@ -534,7 +543,7 @@ struct PPTParser::Implementation
 		{
 			if (!reader.isValid())
 			{
-				*m_log_stream << reader.getLastError() + "\n";
+				*m_log_stream << getReaderError(reader) + "\n";
 				m_error = true;
 				return;
 			}
@@ -554,7 +563,7 @@ struct PPTParser::Implementation
 			{
 				if (!reader.isValid())
 				{
-					*m_log_stream << reader.getLastError() + "\n";
+					*m_log_stream << getReaderError(reader) + "\n";
 					m_error = true;
 				}
 				break;
@@ -575,6 +584,138 @@ struct PPTParser::Implementation
 			parseRecord(rec_type, rec_len, rec_inst, reader, text);
 		}
 	}
+	bool decryptPowerPointDocumentStream(ThreadSafeOLEStorage& storage, std::vector<uint8_t>& out_ppd)
+	{
+		out_ppd.clear();
+		static const size_t kMaxPptStreamBytes = 256ULL * 1024ULL * 1024ULL;
+		AbstractOLEStreamReader* cu_r = storage.createStreamReader("Current User");
+		if (!cu_r)
+			return false;
+		size_t cu_sz = cu_r->size();
+		if (cu_sz < 20 || cu_sz > 1024 * 1024)
+		{
+			delete cu_r;
+			return false;
+		}
+		std::vector<uint8_t> cu_buf(cu_sz);
+		bool cu_ok = cu_r->read(&cu_buf[0], cu_sz);
+		delete cu_r;
+		if (!cu_ok)
+			return false;
+
+		AbstractOLEStreamReader* ppd_r = storage.createStreamReader("PowerPoint Document");
+		if (!ppd_r)
+			return false;
+		size_t ppd_sz = ppd_r->size();
+		if (ppd_sz < 40 || ppd_sz > kMaxPptStreamBytes)
+		{
+			delete ppd_r;
+			return false;
+		}
+		std::vector<uint8_t> ppd_buf(ppd_sz);
+		bool ppd_ok = ppd_r->read(&ppd_buf[0], ppd_sz);
+		delete ppd_r;
+		if (!ppd_ok)
+			return false;
+
+		uint32_t off_edit = getU32LE(&cu_buf[16]);
+		std::vector<uint32_t> edit_offsets;
+		std::set<uint32_t> seen_edits;
+		uint32_t es_ref = 0;
+		bool got_es_ref = false;
+
+		while (off_edit != 0 || edit_offsets.empty())
+		{
+			if (static_cast<uint64_t>(off_edit) + 40ULL > ppd_sz ||
+			    seen_edits.find(off_edit) != seen_edits.end() ||
+			    edit_offsets.size() >= 1024)
+			{
+				break;
+			}
+			seen_edits.insert(off_edit);
+			uint16_t rt = getU16LE(&ppd_buf[off_edit + 2]);
+			uint32_t rl = getU32LE(&ppd_buf[off_edit + 4]);
+			if (rt != 0x0FF5 || rl < 28 || static_cast<uint64_t>(off_edit) + 8ULL + rl > ppd_sz)
+				break;
+			if (!got_es_ref && rl >= 32)
+			{
+				es_ref = getU32LE(&ppd_buf[off_edit + 8 + 28]);
+				got_es_ref = (es_ref != 0);
+			}
+			edit_offsets.push_back(off_edit);
+			uint32_t prev_edit = getU32LE(&ppd_buf[off_edit + 8 + 8]);
+			if (prev_edit == 0)
+				break;
+			off_edit = prev_edit;
+		}
+		if (!got_es_ref || edit_offsets.empty())
+			return false;
+
+		std::map<uint32_t, uint32_t> persist_map;
+		for (size_t i = edit_offsets.size(); i > 0; --i)
+		{
+			uint32_t eo = edit_offsets[i - 1];
+			uint32_t pdir_off = getU32LE(&ppd_buf[eo + 8 + 12]);
+			if (static_cast<uint64_t>(pdir_off) + 8ULL > ppd_sz)
+				continue;
+			uint16_t pt = getU16LE(&ppd_buf[pdir_off + 2]);
+			uint32_t pl = getU32LE(&ppd_buf[pdir_off + 4]);
+			if (pt != 0x1772 || static_cast<uint64_t>(pdir_off) + 8ULL + pl > ppd_sz)
+				continue;
+			const uint8_t* pdata = &ppd_buf[pdir_off + 8];
+			size_t pos = 0;
+			while (pos + 4 <= pl)
+			{
+				uint32_t hdr = getU32LE(pdata + pos);
+				pos += 4;
+				uint32_t pid = hdr & 0xFFFFFu;
+				uint32_t cnt = (hdr >> 20) & 0xFFFu;
+				for (uint32_t k = 0; k < cnt && pos + 4 <= pl; ++k)
+				{
+					uint32_t poff = getU32LE(pdata + pos);
+					pos += 4;
+					persist_map[pid + k] = poff;
+				}
+			}
+		}
+
+		std::map<uint32_t, uint32_t>::const_iterator es_it = persist_map.find(es_ref);
+		if (es_it == persist_map.end())
+			return false;
+		uint32_t es_off = es_it->second;
+		if (static_cast<uint64_t>(es_off) + 8ULL > ppd_sz)
+			return false;
+		uint16_t ct = getU16LE(&ppd_buf[es_off + 2]);
+		uint32_t cl = getU32LE(&ppd_buf[es_off + 4]);
+		if (ct != 0x2F14 || static_cast<uint64_t>(es_off) + 8ULL + cl > ppd_sz)
+			return false;
+
+		BinaryOfficeCipher cipher;
+		if (!cipher.initFromHeaderBlob(&ppd_buf[es_off + 8], cl, m_password))
+			return false;
+
+		out_ppd = std::move(ppd_buf);
+		for (std::map<uint32_t, uint32_t>::const_iterator it = persist_map.begin(); it != persist_map.end(); ++it)
+		{
+			uint32_t pid = it->first;
+			uint32_t poff = it->second;
+			if (pid == es_ref || static_cast<uint64_t>(poff) + 8ULL > ppd_sz)
+				continue;
+			unsigned char key[16];
+			size_t klen = 0;
+			cipher.deriveBlockKey(pid, key, klen);
+			unsigned char hdr8[8];
+			if (!poppler_rc4_crypt(key, klen, &out_ppd[poff], 8, hdr8))
+				continue;
+			uint32_t obj_payload_len = getU32LE(hdr8 + 4);
+			size_t avail = ppd_sz - poff;
+			size_t total_len = (static_cast<uint64_t>(obj_payload_len) + 8ULL <= avail)
+				? (static_cast<size_t>(obj_payload_len) + 8)
+				: avail;
+			poppler_rc4_crypt(key, klen, &out_ppd[poff], total_len, &out_ppd[poff]);
+		}
+		return true;
+	}
 };
 
 PPTParser::PPTParser(const std::string& file_name)
@@ -582,6 +723,7 @@ PPTParser::PPTParser(const std::string& file_name)
 	impl = new Implementation();
 	impl->m_error = false;
 	impl->m_encrypted = false;
+	impl->m_has_password = false;
 	impl->m_file_name = file_name;
 	impl->m_verbose_logging = false;
 	impl->m_log_stream = &std::cerr;
@@ -596,6 +738,7 @@ PPTParser::PPTParser(const char *buffer, size_t size)
 	impl = new Implementation();
 	impl->m_error = false;
 	impl->m_encrypted = false;
+	impl->m_has_password = false;
 	impl->m_file_name = "Memory buffer";
 	impl->m_verbose_logging = false;
 	impl->m_log_stream = &std::cerr;
@@ -624,6 +767,12 @@ void PPTParser::setVerboseLogging(bool verbose)
 void PPTParser::setLogStream(std::ostream& log_stream)
 {
 	impl->m_log_stream = &log_stream;
+}
+
+void PPTParser::setPassword(const std::string& password)
+{
+	impl->m_password = password;
+	impl->m_has_password = true;
 }
 
 bool PPTParser::isPPT()
@@ -765,48 +914,64 @@ std::string PPTParser::plainText(ThreadSafeOLEStorage& storage, const Formatting
 		impl->m_error = true;
 		return "";
 	}
+	std::unique_ptr<wvWare::AbstractOLEStreamReader> ppd_reader;
 	if (is_encrypted_ppt_ole(storage))
 	{
-		*impl->m_log_stream << "PPT file is encrypted and requires a password.\n";
-		impl->m_encrypted = true;
-		impl->m_error = true;
-		return "";
+		if (!impl->m_has_password)
+		{
+			*impl->m_log_stream << "PPT file is encrypted and requires a password.\n";
+			impl->m_encrypted = true;
+			impl->m_error = true;
+			return "";
+		}
+		std::vector<uint8_t> dec_ppd;
+		if (!impl->decryptPowerPointDocumentStream(storage, dec_ppd))
+		{
+			*impl->m_log_stream << "Failed to decrypt PPT file with supplied password.\n";
+			impl->m_encrypted = true;
+			impl->m_error = true;
+			return "";
+		}
+		ppd_reader.reset(new MemoryOLEStreamReader(&storage, std::move(dec_ppd)));
 	}
 	std::string text;
-	std::vector<std::string> dirs;
-	if (storage.getStreamsAndStoragesList(dirs))
+	if (!ppd_reader)
 	{
-		for (size_t i = 0; i < dirs.size(); ++i)
+		std::vector<std::string> dirs;
+		if (storage.getStreamsAndStoragesList(dirs))
 		{
-			#warning TODO: Older PPT files (like Microsoft PowerPoint 4.0) have stream named "Text_Content". \
-			I have only one file of this type and I cant find any documentation about it. I am not sure \
-			if parsing those files is correct now... but for this one file that I have it works. It should be tested \
-			more, one file is not enough. Stream "Text_Content" does not exist in newer versions of PowerPoint. \
-			In older versions of PowerPoint (the file I have is an example) reading stream "PowerPoint Document" does not work.
-			#warning TODO: Check if there is a better way to get PowerPoint version.
-			if (dirs[i] == "Text_Content")
+			for (size_t i = 0; i < dirs.size(); ++i)
 			{
-				ThreadSafeOLEStreamReader* reader = (ThreadSafeOLEStreamReader*)storage.createStreamReader("Text_Content");
-				if (reader != NULL)
+				#warning TODO: Older PPT files (like Microsoft PowerPoint 4.0) have stream named "Text_Content". \
+				I have only one file of this type and I cant find any documentation about it. I am not sure \
+				if parsing those files is correct now... but for this one file that I have it works. It should be tested \
+				more, one file is not enough. Stream "Text_Content" does not exist in newer versions of PowerPoint. \
+				In older versions of PowerPoint (the file I have is an example) reading stream "PowerPoint Document" does not work.
+				#warning TODO: Check if there is a better way to get PowerPoint version.
+				if (dirs[i] == "Text_Content")
 				{
-					impl->parseOldPPT(storage, *reader, text);
-					delete reader;
+					ThreadSafeOLEStreamReader* reader = (ThreadSafeOLEStreamReader*)storage.createStreamReader("Text_Content");
+					if (reader != NULL)
+					{
+						impl->parseOldPPT(storage, *reader, text);
+						delete reader;
+					}
+					else
+					{
+						*impl->m_log_stream << storage.getLastError() + "\n";
+						impl->m_error = true;
+					}
+					return text;
 				}
-				else
-				{
-					*impl->m_log_stream << storage.getLastError() + "\n";
-					impl->m_error = true;
-				}
-				return text;
 			}
 		}
-	}
-	ThreadSafeOLEStreamReader* reader = (ThreadSafeOLEStreamReader*)storage.createStreamReader("PowerPoint Document");
-	if (reader == NULL)
-	{
-		*impl->m_log_stream << "Error opening " << impl->m_file_name << " as OLE file.\n";
-		impl->m_error = true;
-		return "";
+		ppd_reader.reset(storage.createStreamReader("PowerPoint Document"));
+		if (!ppd_reader)
+		{
+			*impl->m_log_stream << "Error opening " << impl->m_file_name << " as OLE file.\n";
+			impl->m_error = true;
+			return "";
+		}
 	}
 	doctotext::EmbeddedExtractionContext root_ctx;
 	root_ctx.formatting = formatting;
@@ -814,9 +979,11 @@ std::string PPTParser::plainText(ThreadSafeOLEStorage& storage, const Formatting
 	root_ctx.log_stream = impl->m_log_stream;
 	root_ctx.image_callback = impl->m_image_callback;
 	root_ctx.image_user_data = impl->m_image_user_data;
+	root_ctx.has_password = impl->m_has_password;
+	root_ctx.password = impl->m_password;
 	doctotext::EmbeddedExtractionContext::ScopedContext tls_scope(root_ctx);
-	impl->parsePPT(*reader, text);
-	delete reader;
+	impl->parsePPT(*ppd_reader, text);
+	ppd_reader.reset();
 	parse_ppt_pictures(storage, impl->m_image_callback, impl->m_image_user_data, *impl->m_log_stream, text);
 	return text;
 }

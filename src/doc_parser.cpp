@@ -997,6 +997,8 @@ struct DOCParser::Implementation
 {
 	bool m_error;
 	bool m_encrypted;
+	bool m_has_password;
+	std::string m_password;
 	const char* m_buffer;
 	size_t m_buffer_size;
 	std::string m_file_name;
@@ -1036,6 +1038,7 @@ DOCParser::DOCParser(const std::string& file_name)
         impl = new Implementation();
         impl->m_error = false;
         impl->m_encrypted = false;
+        impl->m_has_password = false;
         impl->m_file_name = file_name;
         impl->m_verbose_logging = false;
         impl->m_log_stream = &std::cerr;
@@ -1059,6 +1062,7 @@ DOCParser::DOCParser(const char *buffer, size_t size)
         impl = new Implementation();
         impl->m_error = false;
         impl->m_encrypted = false;
+        impl->m_has_password = false;
         impl->m_file_name = "Memory buffer";
         impl->m_verbose_logging = false;
         impl->m_log_stream = &std::cerr;
@@ -1099,6 +1103,12 @@ void DOCParser::setLogStream(std::ostream& log_stream)
 	impl->m_log_stream = &log_stream;
 }
 
+void DOCParser::setPassword(const std::string& password)
+{
+	impl->m_password = password;
+	impl->m_has_password = true;
+}
+
 namespace
 {
 	class NonOwningOLEStorageView : public wvWare::AbstractOLEStorage
@@ -1122,6 +1132,116 @@ namespace
 		private:
 			void streamDestroyed(wvWare::OLEStream*) {}
 	};
+
+	bool readFullOleStream(ThreadSafeOLEStorage& storage, const std::string& name, size_t max_bytes, std::vector<uint8_t>& out)
+	{
+		out.clear();
+		AbstractOLEStreamReader* r = storage.createStreamReader(name);
+		if (!r)
+			return false;
+		size_t sz = r->size();
+		if (sz == 0 || sz > max_bytes)
+		{
+			delete r;
+			return false;
+		}
+		out.resize(sz);
+		bool ok = r->read(&out[0], sz);
+		delete r;
+		if (!ok)
+			out.clear();
+		return ok;
+	}
+
+	class DecryptedDocOLEStorageView : public wvWare::AbstractOLEStorage
+	{
+		private:
+			ThreadSafeOLEStorage& m_storage;
+			std::string m_tbl_name;
+			std::vector<uint8_t> m_wd;
+			std::vector<uint8_t> m_tbl;
+			std::vector<uint8_t> m_data;
+
+		public:
+			DecryptedDocOLEStorageView(ThreadSafeOLEStorage& storage,
+			                           const std::string& tbl_name,
+			                           std::vector<uint8_t> wd,
+			                           std::vector<uint8_t> tbl,
+			                           std::vector<uint8_t> data)
+				: m_storage(storage),
+				  m_tbl_name(tbl_name),
+				  m_wd(std::move(wd)),
+				  m_tbl(std::move(tbl)),
+				  m_data(std::move(data))
+			{
+			}
+			bool isValid() const { return m_storage.isValid(); }
+			bool open(Mode mode) { return m_storage.open(mode); }
+			void close() {}
+			std::string name() const { return m_storage.name(); }
+			bool readDirectFromBuffer(unsigned char* buf, int size, int offset)
+			{
+				return m_storage.readDirectFromBuffer(buf, size, offset);
+			}
+			wvWare::AbstractOLEStreamReader* createStreamReader(const std::string& stream)
+			{
+				if (stream == "WordDocument" && !m_wd.empty())
+					return new MemoryOLEStreamReader(this, &m_wd[0], m_wd.size());
+				if (stream == m_tbl_name && !m_tbl.empty())
+					return new MemoryOLEStreamReader(this, &m_tbl[0], m_tbl.size());
+				if (stream == "Data" && !m_data.empty())
+					return new MemoryOLEStreamReader(this, &m_data[0], m_data.size());
+				return m_storage.createStreamReader(stream);
+			}
+		private:
+			void streamDestroyed(wvWare::OLEStream*) {}
+	};
+
+	bool buildDecryptedDocStorageView(ThreadSafeOLEStorage& storage,
+	                                  const std::string& password,
+	                                  std::unique_ptr<DecryptedDocOLEStorageView>& out_view)
+	{
+		static const size_t kMaxDocStreamBytes = 128ULL * 1024ULL * 1024ULL;
+		std::vector<uint8_t> wd_raw;
+		if (!readFullOleStream(storage, "WordDocument", kMaxDocStreamBytes, wd_raw) || wd_raw.size() < 68)
+			return false;
+
+		if ((wd_raw[11] & 0x80) != 0) // FibBase.fObfuscation (Word 95 XOR) not supported here
+			return false;
+
+		const std::string tbl_name = (wd_raw[11] & 0x02) ? "1Table" : "0Table";
+		std::vector<uint8_t> tbl_raw;
+		if (!readFullOleStream(storage, tbl_name, kMaxDocStreamBytes, tbl_raw) || tbl_raw.size() < 44)
+			return false;
+
+		BinaryOfficeCipher cipher;
+		if (!cipher.initFromHeaderBlob(&tbl_raw[0], tbl_raw.size(), password))
+			return false;
+
+		std::vector<uint8_t> wd_dec(wd_raw.size());
+		if (!cipher.decryptChunkedStream(512, &wd_raw[0], wd_raw.size(), &wd_dec[0]))
+			return false;
+		// Preserve unencrypted 68-byte FibBase prefix and clear fEncrypted flag for wv2
+		memcpy(&wd_dec[0], &wd_raw[0], 68);
+		wd_dec[11] &= static_cast<uint8_t>(~0x01u);
+
+		std::vector<uint8_t> tbl_dec(tbl_raw.size());
+		if (!cipher.decryptChunkedStream(512, &tbl_raw[0], tbl_raw.size(), &tbl_dec[0]))
+			return false;
+
+		std::vector<uint8_t> data_raw;
+		std::vector<uint8_t> data_dec;
+		if (readFullOleStream(storage, "Data", kMaxDocStreamBytes, data_raw))
+		{
+			data_dec.resize(data_raw.size());
+			if (!cipher.decryptChunkedStream(512, &data_raw[0], data_raw.size(), &data_dec[0]))
+				data_dec.clear();
+		}
+
+		out_view.reset(new DecryptedDocOLEStorageView(
+			storage, tbl_name, std::move(wd_dec), std::move(tbl_dec), std::move(data_dec)));
+		return true;
+	}
 }
 
 bool DOCParser::isDOC()
@@ -1202,12 +1322,29 @@ std::string DOCParser::plainText(ThreadSafeOLEStorage& storage, const Formatting
 		impl->m_error = true;
 		return "";
 	}
+	std::unique_ptr<wvWare::AbstractOLEStorage> wv2_storage;
 	if (is_encrypted_doc_ole(storage))
 	{
-		*impl->m_log_stream << "DOC file is encrypted and requires a password.\n";
-		impl->m_encrypted = true;
-		impl->m_error = true;
-		return "";
+		if (!impl->m_has_password)
+		{
+			*impl->m_log_stream << "DOC file is encrypted and requires a password.\n";
+			impl->m_encrypted = true;
+			impl->m_error = true;
+			return "";
+		}
+		std::unique_ptr<DecryptedDocOLEStorageView> dec_view;
+		if (!buildDecryptedDocStorageView(storage, impl->m_password, dec_view))
+		{
+			*impl->m_log_stream << "Failed to decrypt DOC file with supplied password.\n";
+			impl->m_encrypted = true;
+			impl->m_error = true;
+			return "";
+		}
+		wv2_storage.reset(dec_view.release());
+	}
+	else
+	{
+		wv2_storage.reset(new NonOwningOLEStorageView(storage));
 	}
 	CurrentState curr_state;
 	doctotext::EmbeddedExtractionContext root_ctx;
@@ -1216,6 +1353,8 @@ std::string DOCParser::plainText(ThreadSafeOLEStorage& storage, const Formatting
 	root_ctx.log_stream = impl->m_log_stream;
 	root_ctx.image_callback = impl->m_image_callback;
 	root_ctx.image_user_data = impl->m_image_user_data;
+	root_ctx.has_password = impl->m_has_password;
+	root_ctx.password = impl->m_password;
 	doctotext::EmbeddedExtractionContext::ScopedContext tls_scope(root_ctx);
 	doctotext::EmbeddedExtractionContext& embed_ctx = tls_scope.context();
 
@@ -1267,7 +1406,7 @@ std::string DOCParser::plainText(ThreadSafeOLEStorage& storage, const Formatting
 	curr_state.obj_texts_iter = curr_state.obj_texts.begin();
 	impl->modifyCerr();
 	//wv2 ParserFactory owns and deletes the AbstractOLEStorage wrapper we allocate here.
-	SharedPtr<Parser> parser = ParserFactory::createParser(new NonOwningOLEStorageView(storage));
+	SharedPtr<Parser> parser = ParserFactory::createParser(wv2_storage.release());
 	impl->restoreCerr();
 	if (!parser || !parser->isOk())
 	{

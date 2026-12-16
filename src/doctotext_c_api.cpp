@@ -36,6 +36,7 @@
 
 #include "doctotext_unzip.h"
 #include "exception.h"
+#include <exception>
 #include <iostream>
 #include <fstream>
 #include "charsetdetect.h"
@@ -203,6 +204,19 @@ static std::string c_image_callback_bridge(const std::string& image_name, const 
 	return "";
 }
 
+struct CPasswordCallbackWrapperData {
+	doctotext_password_callback c_callback;
+	void* c_user_data;
+};
+
+static const char* c_password_callback_bridge(const char* file_hint, int attempt_index, void* user_data)
+{
+	CPasswordCallbackWrapperData* data = static_cast<CPasswordCallbackWrapperData*>(user_data);
+	if (data && data->c_callback)
+		return data->c_callback(file_hint, attempt_index, data->c_user_data);
+	return NULL;
+}
+
 struct DocToTextExtractorParams
 {
 	bool m_verbose;
@@ -218,6 +232,11 @@ struct DocToTextExtractorParams
 	bool m_parse_embedded_override;
 	int m_parse_document_images;
 	bool m_parse_document_images_override;
+	bool m_has_password;
+	std::string m_password;
+	doctotext_password_callback m_password_callback;
+	void* m_password_user_data;
+	CPasswordCallbackWrapperData m_password_wrapper_data;
 
 	DocToTextExtractorParams()
 	{
@@ -231,6 +250,9 @@ struct DocToTextExtractorParams
 		m_parse_embedded_override = false;
 		m_parse_document_images = 0;
 		m_parse_document_images_override = false;
+		m_has_password = false;
+		m_password_callback = NULL;
+		m_password_user_data = NULL;
 	}
 };
 
@@ -317,6 +339,30 @@ void DOCTOTEXT_CALL doctotext_extractor_params_set_parse_document_images(DocToTe
 {
 	extractor_params->m_parse_document_images = (enable != 0) ? 1 : 0;
 	extractor_params->m_parse_document_images_override = true;
+}
+
+void DOCTOTEXT_CALL doctotext_extractor_params_set_password(DocToTextExtractorParams* extractor_params, const char* password)
+{
+	if (!extractor_params)
+		return;
+	if (password != NULL)
+	{
+		extractor_params->m_password = password;
+		extractor_params->m_has_password = true;
+	}
+	else
+	{
+		extractor_params->m_password.clear();
+		extractor_params->m_has_password = false;
+	}
+}
+
+void DOCTOTEXT_CALL doctotext_extractor_params_set_password_callback(DocToTextExtractorParams* extractor_params, doctotext_password_callback callback, void* user_data)
+{
+	if (!extractor_params)
+		return;
+	extractor_params->m_password_callback = callback;
+	extractor_params->m_password_user_data = user_data;
 }
 
 struct DocToTextException
@@ -758,11 +804,19 @@ static void init_extractor(PlainTextExtractor& extractor, DocToTextExtractorPara
 	extractor.setParseDocumentImages(extractor_params->m_parse_document_images != 0);
 	extractor.setManageXmlParser(extractor_params->m_manage_xml_parser);
 	extractor.setXmlParseMode(extractor_params->m_xml_parse_mode);
+	if (extractor_params->m_has_password)
+		extractor.setPassword(extractor_params->m_password);
 	if (extractor_params->m_image_callback)
 	{
 		extractor_params->m_wrapper_data.c_callback = extractor_params->m_image_callback;
 		extractor_params->m_wrapper_data.c_user_data = extractor_params->m_image_user_data;
 		extractor.setImageParserCallback(&c_image_callback_bridge, &extractor_params->m_wrapper_data);
+	}
+	if (extractor_params->m_password_callback)
+	{
+		extractor_params->m_password_wrapper_data.c_callback = extractor_params->m_password_callback;
+		extractor_params->m_password_wrapper_data.c_user_data = extractor_params->m_password_user_data;
+		extractor.setPasswordCallback(&c_password_callback_bridge, &extractor_params->m_password_wrapper_data);
 	}
 }
 
@@ -1028,6 +1082,49 @@ int DOCTOTEXT_CALL doctotext_parser_type_by_file_content(const char *file_name, 
 		return 0;
 	}
 	catch (doctotextex::CustomException& ex)
+	{
+		return 0;
+	}
+}
+
+int DOCTOTEXT_CALL doctotext_probe_file(const char* file_name, doctotext_parser_type* parser_type, int* out_encrypted)
+{
+	if (parser_type)
+		*parser_type = DOCTOTEXT_PARSER_AUTO;
+	if (out_encrypted)
+		*out_encrypted = 0;
+	if (!file_name)
+		return 0;
+	try
+	{
+		struct NullBuf : public std::streambuf {
+			int overflow(int c) { return c; }
+		} null_buf;
+		std::ostream null_stream(&null_buf);
+		PlainTextExtractor extractor;
+		extractor.setLogStream(null_stream);
+		PlainTextExtractor::ParserType type = PlainTextExtractor::PARSER_AUTO;
+		bool is_enc = false;
+		bool success = extractor.probeFile(file_name, type, is_enc);
+		if (parser_type)
+			*parser_type = (doctotext_parser_type)type;
+		if (out_encrypted)
+			*out_encrypted = is_enc ? 1 : 0;
+		return success ? 1 : 0;
+	}
+	catch (std::bad_alloc&)
+	{
+		return 0;
+	}
+	catch (doctotextex::CustomException&)
+	{
+		return 0;
+	}
+	catch (const std::exception&)
+	{
+		return 0;
+	}
+	catch (...)
 	{
 		return 0;
 	}

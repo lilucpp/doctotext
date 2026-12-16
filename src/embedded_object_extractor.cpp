@@ -69,6 +69,61 @@ namespace
 			dst += '\n';
 	}
 
+	struct ScopedContextPassword
+	{
+		EmbeddedExtractionContext& ctx;
+		bool prev_has_password;
+		std::string prev_password;
+
+		ScopedContextPassword(EmbeddedExtractionContext& c, bool has_pw, const std::string& pw)
+			: ctx(c), prev_has_password(c.has_password), prev_password(c.password)
+		{
+			ctx.has_password = has_pw;
+			ctx.password = pw;
+		}
+		~ScopedContextPassword()
+		{
+			ctx.has_password = prev_has_password;
+			ctx.password = prev_password;
+		}
+		ScopedContextPassword(const ScopedContextPassword&) = delete;
+		ScopedContextPassword& operator=(const ScopedContextPassword&) = delete;
+	};
+
+	template <typename AttemptFn>
+	bool retryWithPasswordCandidates(EmbeddedExtractionContext& ctx,
+	                                 const std::string& hint_name,
+	                                 AttemptFn attempt_fn)
+	{
+		const bool outer_has_pw = ctx.has_password;
+		const std::string outer_pw = ctx.password;
+
+		if (outer_has_pw)
+		{
+			ScopedContextPassword pw_guard(ctx, true, outer_pw);
+			if (attempt_fn(outer_pw))
+				return true;
+		}
+		if (!ctx.password_callback)
+			return false;
+
+		static const int kMaxPasswordCandidates = 10000;
+		const char* hint = hint_name.empty() ? "embedded" : hint_name.c_str();
+		for (int i = 0; i < kMaxPasswordCandidates; ++i)
+		{
+			const char* cand = ctx.password_callback(hint, i, ctx.password_user_data);
+			if (cand == NULL)
+				break;
+			std::string cand_str(cand);
+			if (outer_has_pw && cand_str == outer_pw)
+				continue;
+			ScopedContextPassword pw_guard(ctx, true, cand_str);
+			if (attempt_fn(cand_str))
+				return true;
+		}
+		return false;
+	}
+
 	bool hasStream(const std::vector<std::string>& entries, const char* target)
 	{
 		for (size_t i = 0; i < entries.size(); ++i)
@@ -284,6 +339,8 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 			nested_extractor.setLogStream(*ctx.log_stream);
 		if (ctx.image_callback && ctx.formatting.parse_document_images)
 			nested_extractor.setImageParserCallback(ctx.image_callback, ctx.image_user_data);
+		if (ctx.password_callback)
+			nested_extractor.setPasswordCallback(ctx.password_callback, ctx.password_user_data);
 
 		PlainTextExtractor::ParserType ext_type = PlainTextExtractor::PARSER_AUTO;
 		if (!hint_name.empty())
@@ -339,24 +396,37 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 		++ctx.extracted_count;
 
 		std::string nested_text;
-		bool extracted = false;
-		if (can_try_ext)
+		auto run_extract = [&]() -> bool {
+			nested_text.clear();
+			bool ok = false;
+			if (can_try_ext)
+			{
+				ok = nested_extractor.processFile(
+					ext_type, false,
+					reinterpret_cast<const char*>(data), size, nested_text);
+			}
+			if (!ok && can_try_sniff && (!can_try_ext || content_type != ext_type))
+			{
+				ok = nested_extractor.processFile(
+					content_type, false,
+					reinterpret_cast<const char*>(data), size, nested_text);
+			}
+			if (!ok && can_try_txt)
+			{
+				ok = nested_extractor.processFile(
+					PlainTextExtractor::PARSER_TXT, false,
+					reinterpret_cast<const char*>(data), size, nested_text);
+			}
+			return ok;
+		};
+
+		bool extracted = run_extract();
+		if (!extracted && nested_extractor.isEncrypted())
 		{
-			extracted = nested_extractor.processFile(
-				ext_type, false,
-				reinterpret_cast<const char*>(data), size, nested_text);
-		}
-		if (!extracted && can_try_sniff)
-		{
-			extracted = nested_extractor.processFile(
-				content_type, false,
-				reinterpret_cast<const char*>(data), size, nested_text);
-		}
-		if (!extracted && can_try_txt)
-		{
-			extracted = nested_extractor.processFile(
-				PlainTextExtractor::PARSER_TXT, false,
-				reinterpret_cast<const char*>(data), size, nested_text);
+			extracted = retryWithPasswordCandidates(ctx, hint_name, [&](const std::string& pw) {
+				nested_extractor.setPassword(pw);
+				return run_extract();
+			});
 		}
 		if (extracted)
 		{
@@ -376,6 +446,7 @@ namespace
 {
 	template <typename ParserT>
 	bool extractFromOLEStorageWithParser(ThreadSafeOLEStorage& storage,
+	                                     const std::string& hint_name,
 	                                     EmbeddedExtractionContext& ctx,
 	                                     std::string& out_text)
 	{
@@ -391,6 +462,16 @@ namespace
 			if (ctx.image_callback && ctx.formatting.parse_document_images)
 				parser.setImageParserCallback(ctx.image_callback, ctx.image_user_data);
 			std::string parsed_text = parser.plainText(storage, ctx.formatting);
+			if (parser.error() && parser.encrypted())
+			{
+				bool unlocked = retryWithPasswordCandidates(ctx, hint_name, [&](const std::string& pw) {
+					parser.setPassword(pw);
+					parsed_text = parser.plainText(storage, ctx.formatting);
+					return !parser.error();
+				});
+				if (!unlocked)
+					return false;
+			}
 			if (!parser.error())
 			{
 				appendExtractedBlock(out_text, parsed_text);
@@ -423,11 +504,11 @@ bool extractFromOLEStorage(ThreadSafeOLEStorage& storage,
 	// 1. Direct MS Excel / Word / PowerPoint sub-storage (e.g. inside DOC ObjectPool or XLS MBD)
 	if (hasActualStreamIgnoreCase(storage, entries, "Workbook") ||
 	    hasActualStreamIgnoreCase(storage, entries, "Book"))
-		return extractFromOLEStorageWithParser<XLSParser>(storage, ctx, out_text);
+		return extractFromOLEStorageWithParser<XLSParser>(storage, hint_name, ctx, out_text);
 	if (hasStream(entries, "WordDocument"))
-		return extractFromOLEStorageWithParser<DOCParser>(storage, ctx, out_text);
+		return extractFromOLEStorageWithParser<DOCParser>(storage, hint_name, ctx, out_text);
 	if (hasStream(entries, "PowerPoint Document") || hasStream(entries, "Text_Content"))
-		return extractFromOLEStorageWithParser<PPTParser>(storage, ctx, out_text);
+		return extractFromOLEStorageWithParser<PPTParser>(storage, hint_name, ctx, out_text);
 
 	// 2. \x01Ole10Native wrapped payload
 	if (hasStream(entries, "\x01Ole10Native"))
