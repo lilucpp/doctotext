@@ -249,10 +249,17 @@ bool DocToTextUnzip::exists(const std::string& file_name) const
 	return (unzLocateFile(Impl->ArchiveFile, file_name.c_str(), CASESENSITIVITY) == UNZ_OK);
 }
 
+static bool isCurrentZipEntryEncrypted(unzFile archive_file);
+
 bool DocToTextUnzip::read(const std::string& file_name, std::string* contents, int num_of_chars) const
 {
+	return readWithPassword(file_name, contents, NULL, num_of_chars);
+}
+
+bool DocToTextUnzip::readWithPassword(const std::string& file_name, std::string* contents, const char* password, int num_of_chars) const
+{
 	#warning TODO: Add support for unzip command if Impl->m_from_memory_buffer == true
-	if (unzip_command != "" && Impl->m_from_memory_buffer == false)
+	if (unzip_command != "" && Impl->m_from_memory_buffer == false && password == NULL)
 	{
 		std::string temp_dir = tempnam(NULL, NULL);
 		std::string cmd = unzip_command;
@@ -340,6 +347,135 @@ bool DocToTextUnzip::read(const std::string& file_name, std::string* contents, i
 		res = unzLocateFile(Impl->ArchiveFile, file_name.c_str(), CASESENSITIVITY);
 	if (res != UNZ_OK)
 		return false;
+
+	if (password != NULL && isCurrentZipEntryEncrypted(Impl->ArchiveFile))
+	{
+		static const size_t kMaxEncryptedZipEntryBytes = static_cast<size_t>(128) * 1024u * 1024u;
+		unz_file_info finfo;
+		if (unzGetCurrentFileInfo(Impl->ArchiveFile, &finfo, NULL, 0, NULL, 0, NULL, 0) != UNZ_OK)
+			return false;
+		// Only Traditional PKZIP encryption (bit 0, STORE or DEFLATE) is supported here; WinZip AES (99) is unsupported.
+		if ((finfo.flag & 0x1u) == 0 || (finfo.compression_method != 0 && finfo.compression_method != Z_DEFLATED))
+			return false;
+		if (finfo.compressed_size < 12 ||
+		    finfo.compressed_size - 12u > kMaxEncryptedZipEntryBytes ||
+		    finfo.uncompressed_size > kMaxEncryptedZipEntryBytes)
+			return false;
+
+		int method = 0;
+		int level = 0;
+		res = unzOpenCurrentFile2(Impl->ArchiveFile, &method, &level, 1 /*raw*/);
+		if (res != UNZ_OK)
+			return false;
+
+		std::string raw_enc;
+		raw_enc.reserve(static_cast<size_t>(finfo.compressed_size));
+		char buf[4096];
+		while ((res = unzReadCurrentFile(Impl->ArchiveFile, buf, sizeof(buf))) > 0)
+		{
+			size_t chunk = static_cast<size_t>(res);
+			if (chunk > kMaxEncryptedZipEntryBytes + 12u - raw_enc.size())
+			{
+				unzCloseCurrentFile(Impl->ArchiveFile);
+				return false;
+			}
+			raw_enc.append(buf, chunk);
+		}
+		unzCloseCurrentFile(Impl->ArchiveFile);
+		if (res < 0 || raw_enc.size() < 12)
+			return false;
+
+		const z_crc_t* crc_tab = get_crc_table();
+		uint32_t keys[3] = {305419896UL, 591751049UL, 878082192UL};
+		auto crc32_byte = [crc_tab](uint32_t c, uint8_t b) -> uint32_t {
+			return static_cast<uint32_t>(crc_tab[(c ^ b) & 0xFFU]) ^ (c >> 8);
+		};
+		auto update_keys = [&keys, &crc32_byte](uint8_t c) {
+			keys[0] = crc32_byte(keys[0], c);
+			keys[1] = (keys[1] + (keys[0] & 0xFFU)) * 134775813UL + 1UL;
+			keys[2] = crc32_byte(keys[2], static_cast<uint8_t>(keys[1] >> 24));
+		};
+		auto decrypt_byte = [&keys]() -> uint8_t {
+			uint16_t temp = static_cast<uint16_t>((keys[2] & 0xFFFFU) | 2U);
+			return static_cast<uint8_t>((temp * (temp ^ 1U)) >> 8);
+		};
+
+		for (size_t i = 0; password[i] != '\0'; ++i)
+			update_keys(static_cast<uint8_t>(password[i]));
+
+		uint8_t hdr12[12];
+		for (size_t i = 0; i < 12; ++i)
+		{
+			uint8_t c = static_cast<uint8_t>(raw_enc[i]) ^ decrypt_byte();
+			update_keys(c);
+			hdr12[i] = c;
+		}
+		uint8_t check_crc = static_cast<uint8_t>((finfo.crc >> 24) & 0xFFU);
+		uint8_t check_dos = static_cast<uint8_t>((finfo.dosDate >> 8) & 0xFFU);
+		if (hdr12[11] != check_crc && ((finfo.flag & 0x08u) == 0 || hdr12[11] != check_dos))
+			return false;
+
+		std::string comp_plain;
+		comp_plain.resize(raw_enc.size() - 12);
+		for (size_t i = 12; i < raw_enc.size(); ++i)
+		{
+			uint8_t c = static_cast<uint8_t>(raw_enc[i]) ^ decrypt_byte();
+			update_keys(c);
+			comp_plain[i - 12] = static_cast<char>(c);
+		}
+
+		std::string plain;
+		const size_t max_plain_bytes = static_cast<size_t>(finfo.uncompressed_size);
+		if (method == 0)
+		{
+			if (comp_plain.size() > kMaxEncryptedZipEntryBytes)
+				return false;
+			plain.swap(comp_plain);
+		}
+		else
+		{
+			z_stream zs;
+			std::memset(&zs, 0, sizeof(zs));
+			if (inflateInit2(&zs, -MAX_WBITS) != Z_OK)
+				return false;
+			zs.next_in = reinterpret_cast<Bytef*>(&comp_plain[0]);
+			zs.avail_in = static_cast<uInt>(comp_plain.size());
+			char out_buf[4096];
+			int inf_res = Z_OK;
+			bool size_exceeded = false;
+			do
+			{
+				zs.next_out = reinterpret_cast<Bytef*>(out_buf);
+				zs.avail_out = sizeof(out_buf);
+				inf_res = inflate(&zs, Z_NO_FLUSH);
+				size_t have = sizeof(out_buf) - zs.avail_out;
+				if (have > 0)
+				{
+					if (have > kMaxEncryptedZipEntryBytes - plain.size() || have > max_plain_bytes - plain.size())
+					{
+						size_exceeded = true;
+						break;
+					}
+					plain.append(out_buf, have);
+				}
+			}
+			while (inf_res == Z_OK);
+			inflateEnd(&zs);
+			if (size_exceeded || inf_res != Z_STREAM_END)
+				return false;
+		}
+
+		uint32_t actual_crc = static_cast<uint32_t>(
+			crc32(0L, reinterpret_cast<const Bytef*>(plain.data()), static_cast<uInt>(plain.size())));
+		if (actual_crc != finfo.crc || plain.size() != finfo.uncompressed_size)
+			return false;
+
+		if (num_of_chars > 0 && plain.size() > static_cast<size_t>(num_of_chars))
+			plain.resize(static_cast<size_t>(num_of_chars));
+		*contents = plain;
+		return true;
+	}
+
 	res = unzOpenCurrentFile(Impl->ArchiveFile);
 	if (res != UNZ_OK)
 		return false;
@@ -349,9 +485,9 @@ bool DocToTextUnzip::read(const std::string& file_name, std::string* contents, i
 	{
 		contents->append(buffer, res);
 		if (num_of_chars > 0)
-			if (contents->length() >= num_of_chars)
+			if (contents->length() >= static_cast<size_t>(num_of_chars))
 			{
-				*contents = contents->substr(0, num_of_chars);
+				contents->resize(static_cast<size_t>(num_of_chars));
 				break;
 			}
 	}

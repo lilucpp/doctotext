@@ -23,6 +23,8 @@ class DocToTextUnzip
 		void close();
 		bool exists(const std::string& file_name) const;
 		bool read(const std::string& file_name, std::string* contents, int num_of_chars = 0) const;
+		/// Reads an archive entry using an optional ZIP password (NULL for unencrypted).
+		bool readWithPassword(const std::string& file_name, std::string* contents, const char* password, int num_of_chars = 0) const;
 		bool getFileSize(const std::string& file_name, unsigned long& file_size) const;
 		bool readChunk(const std::string& file_name, std::string* contents, int chunk_size) const;
 		bool readChunk(const std::string& file_name, char* contents, int chunk_size, int& readed) const;

@@ -69,6 +69,8 @@ const char* DOCTOTEXT_CALL doctotext_parser_type_name(doctotext_parser_type pars
 		case DOCTOTEXT_PARSER_ODFXML: return "ODFXML";
 		case DOCTOTEXT_PARSER_IMAGE: return "IMAGE";
 		case DOCTOTEXT_PARSER_ARCHIVE: return "ARCHIVE";
+		case DOCTOTEXT_PARSER_OFD: return "OFD";
+		case DOCTOTEXT_PARSER_UOF: return "UOF";
 		default: return "UNKNOWN";
 	}
 }

@@ -46,6 +46,8 @@
 #include "rtf_parser.h"
 #include "odf_ooxml_parser.h"
 #include "odfxml_parser.h"
+#include "ofd_parser.h"
+#include "uof_parser.h"
 #include <iostream>
 #include <memory>
 #include <stdio.h>
@@ -453,6 +455,96 @@ struct PlainTextExtractor::Implementation
 		return false;
 	}
 
+	bool isOFD(OFDParser& ofd, bool& error, ParserType& parser_type)
+	{
+		if (m_verbose_logging)
+			ofd.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			ofd.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			ofd.setManageXmlParser(false);
+		if (m_has_password)
+			ofd.setPassword(m_password);
+		bool is_ofd = ofd.isOFD();
+		if (ofd.error())
+		{
+			error = true;
+			return false;
+		}
+		if (is_ofd)
+		{
+			parser_type = PARSER_OFD;
+			return true;
+		}
+		return false;
+	}
+
+	bool isUOF(UOFParser& uof, bool& error, ParserType& parser_type)
+	{
+		if (m_verbose_logging)
+			uof.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			uof.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			uof.setManageXmlParser(false);
+		if (m_has_password)
+			uof.setPassword(m_password);
+		bool is_uof = uof.isUOF();
+		if (uof.error())
+		{
+			error = true;
+			return false;
+		}
+		if (is_uof)
+		{
+			parser_type = PARSER_UOF;
+			return true;
+		}
+		return false;
+	}
+
+	bool parseOFD(OFDParser& ofd, std::string& text)
+	{
+		if (m_verbose_logging)
+			ofd.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			ofd.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			ofd.setManageXmlParser(false);
+		if (m_image_callback && m_formatting_style.parse_document_images)
+			ofd.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			ofd.setPassword(m_password);
+		*m_log_stream << "Using OFD parser.\n";
+		text = ofd.plainText(m_xml_parse_mode, m_formatting_style);
+		if (ofd.encrypted())
+			m_is_encrypted = true;
+		m_links.clear();
+		ofd.getLinks(m_links);
+		return ofd.error();
+	}
+
+	bool parseUOF(UOFParser& uof, std::string& text)
+	{
+		if (m_verbose_logging)
+			uof.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			uof.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			uof.setManageXmlParser(false);
+		if (m_image_callback && m_formatting_style.parse_document_images)
+			uof.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			uof.setPassword(m_password);
+		*m_log_stream << "Using UOF parser.\n";
+		text = uof.plainText(m_xml_parse_mode, m_formatting_style);
+		if (uof.encrypted())
+			m_is_encrypted = true;
+		m_links.clear();
+		uof.getLinks(m_links);
+		return uof.error();
+	}
+
 	bool parseRTF(RTFParser& rtf, std::string& text)
 	{
 		if (m_verbose_logging)
@@ -816,6 +908,40 @@ struct PlainTextExtractor::Implementation
 		return odfxml.error();
 	}
 
+	bool parseOFDMetadata(OFDParser& ofd, Metadata& metadata)
+	{
+		if (m_verbose_logging)
+			ofd.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			ofd.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			ofd.setManageXmlParser(false);
+		if (m_has_password)
+			ofd.setPassword(m_password);
+		*m_log_stream << "Using OFD parser.\n";
+		metadata = ofd.metaData();
+		if (ofd.encrypted())
+			m_is_encrypted = true;
+		return ofd.error();
+	}
+
+	bool parseUOFMetadata(UOFParser& uof, Metadata& metadata)
+	{
+		if (m_verbose_logging)
+			uof.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			uof.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			uof.setManageXmlParser(false);
+		if (m_has_password)
+			uof.setPassword(m_password);
+		*m_log_stream << "Using UOF parser.\n";
+		metadata = uof.metaData();
+		if (uof.encrypted())
+			m_is_encrypted = true;
+		return uof.error();
+	}
+
 	bool detectByContent(const std::string* file_name,
 	                     const char* buffer,
 	                     size_t size,
@@ -958,6 +1084,18 @@ bool PlainTextExtractor::probeFile(const std::string& file_name, ParserType& par
 			is_encrypted = pdf.isEncryptedFile();
 			break;
 		}
+		case PARSER_OFD:
+		{
+			OFDParser ofd(file_name);
+			is_encrypted = ofd.isEncryptedFile();
+			break;
+		}
+		case PARSER_UOF:
+		{
+			UOFParser uof(file_name);
+			is_encrypted = uof.isEncryptedFile();
+			break;
+		}
 		default:
 			is_encrypted = false;
 			break;
@@ -994,6 +1132,11 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 		parser_type = PARSER_EML;
 	else if (ext == "fodp" || ext == "fodt" || ext == "fods" || ext == "fodg")
 		parser_type = PARSER_ODFXML;
+	else if (ext == "ofd")
+		parser_type = PARSER_OFD;
+	else if (ext == "uof" || ext == "uot" || ext == "uos" || ext == "uop" ||
+	         ext == "uott" || ext == "uost" || ext == "uopt")
+		parser_type = PARSER_UOF;
 	else if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" ||
 	         ext == "bmp" || ext == "tiff" || ext == "tif" || ext == "jfif" ||
 	         ext == "pnm" || ext == "ppm" || ext == "pgm" || ext == "pbm" ||
@@ -1126,6 +1269,20 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 	{
 		std::unique_ptr<RTFParser> p = makeProbeParser<RTFParser>(file_name, buffer, size);
 		if (isRTF(*p, error, parser_type))
+			return true;
+		if (error)
+			return false;
+	}
+	{
+		std::unique_ptr<OFDParser> p = makeProbeParser<OFDParser>(file_name, buffer, size);
+		if (isOFD(*p, error, parser_type))
+			return true;
+		if (error)
+			return false;
+	}
+	{
+		std::unique_ptr<UOFParser> p = makeProbeParser<UOFParser>(file_name, buffer, size);
+		if (isUOF(*p, error, parser_type))
 			return true;
 		if (error)
 			return false;
@@ -1356,6 +1513,16 @@ bool PlainTextExtractor::Implementation::runSingleParser(ParserType parser_type,
 		{
 			std::unique_ptr<ODFXMLParser> odfxml = makeProbeParser<ODFXMLParser>(file_name, buffer, size);
 			return parseODFXML(*odfxml, text);
+		}
+		case PARSER_OFD:
+		{
+			std::unique_ptr<OFDParser> ofd = makeProbeParser<OFDParser>(file_name, buffer, size);
+			return parseOFD(*ofd, text);
+		}
+		case PARSER_UOF:
+		{
+			std::unique_ptr<UOFParser> uof = makeProbeParser<UOFParser>(file_name, buffer, size);
+			return parseUOF(*uof, text);
 		}
 		case PARSER_IMAGE:
 		{
@@ -1681,6 +1848,18 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 			error = impl->parseODFXMLMetadata(odfxml, metadata);
 			break;
 		}
+		case PARSER_OFD:
+		{
+			OFDParser ofd(file_name);
+			error = impl->parseOFDMetadata(ofd, metadata);
+			break;
+		}
+		case PARSER_UOF:
+		{
+			UOFParser uof(file_name);
+			error = impl->parseUOFMetadata(uof, metadata);
+			break;
+		}
 		case PARSER_ARCHIVE:
 		{
 			logArchiveUnsupported(*impl->m_log_stream, true);
@@ -1873,6 +2052,18 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 		{
 			ODFXMLParser odfxml(buffer, size);
 			error = impl->parseODFXMLMetadata(odfxml, metadata);
+			break;
+		}
+		case PARSER_OFD:
+		{
+			OFDParser ofd(buffer, size);
+			error = impl->parseOFDMetadata(ofd, metadata);
+			break;
+		}
+		case PARSER_UOF:
+		{
+			UOFParser uof(buffer, size);
+			error = impl->parseUOFMetadata(uof, metadata);
 			break;
 		}
 		case PARSER_ARCHIVE:

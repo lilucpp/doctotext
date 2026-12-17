@@ -87,7 +87,9 @@ namespace doctotext
 				PARSER_EML,
 				PARSER_ODFXML,
 				PARSER_IMAGE,
-				PARSER_ARCHIVE ///< Format sniffing only; archive extraction is intentionally unsupported.
+				PARSER_ARCHIVE, ///< Format sniffing only; archive extraction is intentionally unsupported.
+				PARSER_OFD,
+				PARSER_UOF
 			};
 
 			/**
