@@ -312,8 +312,8 @@ office_embedded_test$(EXEEXT): office_embedded_test.cpp ../src/pdf_parser.h ../b
 	$(LIB_PATH) $(CXX) -o office_embedded_test$(EXEEXT) office_embedded_test.cpp -L../build/ -ldoctotext $(LDFLAGS) $(CXXFLAGS) $(ARCH_FLAGS) -lz
 	$(STRIP) office_embedded_test$(EXEEXT)
 
-ofd_uof_test$(EXEEXT): ofd_uof_test.cpp ../build/doctotext_c_api.h ../build/plain_text_extractor.h ../build/formatting_style.h ../build/metadata.h ../build/$(SOPRE)doctotext$(SOEXT)
-	$(LIB_PATH) $(CXX) -o ofd_uof_test$(EXEEXT) ofd_uof_test.cpp -L../build/ -ldoctotext $(LDFLAGS) $(CXXFLAGS) $(ARCH_FLAGS) -lz
+ofd_uof_test$(EXEEXT): ofd_uof_test.cpp ../src/uof_parser.h ../build/doctotext_c_api.h ../build/plain_text_extractor.h ../build/formatting_style.h ../build/metadata.h ../build/$(SOPRE)doctotext$(SOEXT) ../3rdparty/gmssl_lite/libgmssl_lite.a
+	$(LIB_PATH) $(CXX) -o ofd_uof_test$(EXEEXT) ofd_uof_test.cpp -I../3rdparty/gmssl_lite/include ../3rdparty/gmssl_lite/libgmssl_lite.a -L../build/ -ldoctotext $(LDFLAGS) $(CXXFLAGS) $(ARCH_FLAGS) -lz
 	$(STRIP) ofd_uof_test$(EXEEXT)
 
 cpp_api_test$(EXEEXT): cpp_api_test.cpp ../build/plain_text_extractor.h ../build/formatting_style.h ../build/$(SOPRE)doctotext$(SOEXT)

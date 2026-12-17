@@ -2,6 +2,7 @@
 #include "../build/formatting_style.h"
 #include "../build/metadata.h"
 #include "../build/plain_text_extractor.h"
+#include "../src/uof_parser.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -12,6 +13,12 @@
 #include <utility>
 #include <vector>
 #include <zlib.h>
+#define ENABLE_SM4_OFB
+#define ENABLE_SM4_CFB
+extern "C" {
+#include "gmssl/sm3.h"
+#include "gmssl/sm4.h"
+}
 
 using namespace doctotext;
 
@@ -749,6 +756,356 @@ int main()
 		doctotext_free_extractor_params(params);
 	}
 
+	// 9. gmssl_lite official GB/T 32905 (SM3), GB/T 32907 (SM4), SM4-CBC-PKCS7 & PBKDF2-HMAC-SM3
+	{
+		// SM3("abc") == 66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0
+		const uint8_t expected_sm3[32] = {
+			0x66,0xc7,0xf0,0xf4,0x62,0xee,0xed,0xd9,0xd1,0xf2,0xd4,0x6b,0xdc,0x10,0xe4,0xe2,
+			0x41,0x67,0xc4,0x87,0x5c,0xf2,0xf7,0xa2,0x29,0x7d,0xa0,0x2b,0x8f,0x4b,0xa8,0xe0
+		};
+		SM3_CTX sm3;
+		uint8_t digest[32];
+		sm3_init(&sm3);
+		sm3_update(&sm3, reinterpret_cast<const uint8_t*>("abc"), 3);
+		sm3_finish(&sm3, digest);
+		ok &= assert_true(std::memcmp(digest, expected_sm3, 32) == 0, "gmssl_lite SM3 GB/T 32905 vector");
+
+		// SM4 ECB("0123456789abcdeffedcba9876543210", key="0123456789abcdeffedcba9876543210")
+		// == 681edf34d206965e86b3e94f536e4246
+		const uint8_t sm4_kv[16] = {
+			0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10
+		};
+		const uint8_t expected_sm4[16] = {
+			0x68,0x1e,0xdf,0x34,0xd2,0x06,0x96,0x5e,0x86,0xb3,0xe9,0x4f,0x53,0x6e,0x42,0x46
+		};
+		SM4_KEY enc_k, dec_k;
+		uint8_t cblk[16], pblk[16];
+		sm4_set_encrypt_key(&enc_k, sm4_kv);
+		sm4_encrypt(&enc_k, sm4_kv, cblk);
+		ok &= assert_true(std::memcmp(cblk, expected_sm4, 16) == 0, "gmssl_lite SM4 GB/T 32907 encrypt vector");
+		sm4_set_decrypt_key(&dec_k, sm4_kv);
+		sm4_encrypt(&dec_k, cblk, pblk);
+		ok &= assert_true(std::memcmp(pblk, sm4_kv, 16) == 0, "gmssl_lite SM4 GB/T 32907 decrypt roundtrip");
+
+		// SM4-CBC-PKCS7 + PBKDF2-HMAC-SM3 roundtrip
+		const uint8_t salt[8] = {0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88};
+		uint8_t derived[32];
+		ok &= assert_true(sm3_pbkdf2("123456", 6, salt, sizeof(salt), 10000, sizeof(derived), derived) == 1,
+		                  "gmssl_lite sm3_pbkdf2");
+		const std::string plain_msg = "DocToText SM4-CBC test payload!";
+		uint8_t ct[64], pt_out[64];
+		size_t ct_len = 0, pt_len = 0;
+		SM4_KEY k_enc, k_dec;
+		sm4_set_encrypt_key(&k_enc, derived);
+		sm4_set_decrypt_key(&k_dec, derived);
+		ok &= assert_true(sm4_cbc_padding_encrypt(&k_enc, derived + 16,
+		                                          reinterpret_cast<const uint8_t*>(plain_msg.data()),
+		                                          plain_msg.size(), ct, &ct_len) == 1,
+		                  "gmssl_lite sm4_cbc_padding_encrypt");
+		ok &= assert_true(sm4_cbc_padding_decrypt(&k_dec, derived + 16, ct, ct_len, pt_out, &pt_len) == 1 &&
+		                  pt_len == plain_msg.size() &&
+		                  std::memcmp(pt_out, plain_msg.data(), plain_msg.size()) == 0,
+		                  "gmssl_lite sm4_cbc_padding_decrypt roundtrip");
+	}
+
+	// 10. Yozo UOF 3.0 SM3/SM4 encryption & decryption end-to-end (explicit password, callback, metadata)
+	std::string p_uof3_yozo = "/tmp/test_probe_uof3_yozo.bin";
+	std::string p_uof3_zip_enc = "/tmp/test_probe_uof3_zip_enc.bin";
+	std::string p_uof3_yozo_corrupt = "/tmp/test_probe_uof3_yozo_corrupt.bin";
+	std::string p_uof3_yozo_utf8 = "/tmp/test_probe_uof3_yozo_utf8.bin";
+	{
+		static const uint8_t SBOX[256] = {
+			0x9c,0x42,0x50,0xf4,0x91,0xef,0x98,0x7a,0x33,0x54,0x0b,0x43,0xed,0xcf,0xac,0x62,
+			0x47,0x07,0xa7,0xfc,0xf3,0x73,0x17,0xba,0x83,0x59,0x3c,0x19,0xe6,0x85,0x4f,0xa8,
+			0x68,0x6b,0x81,0xb2,0x71,0x64,0xda,0x8b,0xf8,0xeb,0x0f,0x4b,0x70,0x56,0x9d,0x35,
+			0x1e,0x24,0x0e,0x5e,0x63,0x58,0xd1,0xa2,0x25,0x22,0x7c,0x3b,0x01,0x21,0x78,0x87,
+			0xea,0xbf,0x8a,0xd2,0x40,0xc7,0x38,0xb5,0xa3,0xf7,0xf2,0xce,0xf9,0x61,0x15,0xa1,
+			0xe0,0xae,0x5d,0xa4,0x9b,0x34,0x1a,0x55,0xad,0x93,0x32,0x30,0xf5,0x8c,0xb1,0xe3,
+			0x1d,0xf6,0xe2,0x2e,0x82,0x66,0xca,0x60,0xc0,0x29,0x23,0xab,0x0d,0x53,0x4e,0x6f,
+			0xd5,0xdb,0x37,0x45,0xde,0xfd,0x8e,0x2f,0x03,0xff,0x6a,0x72,0x6d,0x6c,0x5b,0x51,
+			0xd6,0x90,0xe9,0xfe,0xcc,0xe1,0x3d,0xb7,0x16,0xb6,0x14,0xc2,0x28,0xfb,0x2c,0x05,
+			0x8d,0x1b,0xaf,0x92,0xbb,0xdd,0xbc,0x7f,0x11,0xd9,0x5c,0x41,0x1f,0x10,0x5a,0xd8,
+			0x0a,0xc1,0x31,0x88,0xa5,0xcd,0x7b,0xbd,0x2d,0x74,0xd0,0x12,0xb8,0xe5,0xb4,0xb0,
+			0xd4,0x00,0x46,0x57,0x9f,0xd3,0x27,0x52,0x4c,0x36,0x02,0xe7,0xa0,0xc4,0xc8,0x9e,
+			0xe4,0xb3,0x1c,0xa9,0xc9,0x08,0xe8,0x95,0x80,0xdf,0x94,0xfa,0x75,0x8f,0x3f,0xa6,
+			0x89,0x69,0x97,0x4a,0x0c,0x96,0x77,0x7e,0x65,0xb9,0xf1,0x09,0xc5,0x6e,0xc6,0x84,
+			0x18,0xf0,0x7d,0xec,0x3a,0xdc,0x4d,0x20,0x79,0xee,0x5f,0x3e,0xd7,0xcb,0x39,0x48,
+			0x2b,0x67,0x9a,0x76,0x2a,0xbe,0x04,0xc3,0xaa,0x44,0x13,0x26,0x49,0x86,0x06,0x99
+		};
+		auto b64_enc = [](const uint8_t* d, size_t n) -> std::string {
+			static const char* T = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+			std::string s;
+			for (size_t i = 0; i < n; i += 3) {
+				uint32_t v = static_cast<uint32_t>(d[i]) << 16;
+				if (i + 1 < n) v |= static_cast<uint32_t>(d[i + 1]) << 8;
+				if (i + 2 < n) v |= static_cast<uint32_t>(d[i + 2]);
+				s.push_back(T[(v >> 18) & 63]);
+				s.push_back(T[(v >> 12) & 63]);
+				s.push_back((i + 1 < n) ? T[(v >> 6) & 63] : '=');
+				s.push_back((i + 2 < n) ? T[v & 63] : '=');
+			}
+			return s;
+		};
+		auto sbox32 = [](uint32_t n, uint8_t out[4]) {
+			out[0] = SBOX[n & 0xFFu];
+			out[1] = SBOX[(n >> 8) & 0xFFu];
+			out[2] = SBOX[(n >> 16) & 0xFFu];
+			out[3] = SBOX[(n >> 24) & 0xFFu];
+		};
+
+		std::vector<std::pair<std::string, std::string> > inner_e;
+		inner_e.push_back(std::make_pair("uof.xml",
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<uof:UOF_0000 xmlns:uof=\"http://www.nits.org.cn/uof3/zh-cn/2021/uof\" mimetype_0001=\"vnd.uof.text\" version_0003=\"3.0\"/>"));
+		inner_e.push_back(std::make_pair("_meta/meta.xml",
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<元:元数据_5200 xmlns:元=\"http://www.nits.org.cn/uof3/zh-cn/2021/metadata\">"
+			"  <元:作者_5204>YozoEncAuthor</元:作者_5204>"
+			"</元:元数据_5200>"));
+		inner_e.push_back(std::make_pair("content.xml",
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<字:文字处理文档_4226 xmlns:字=\"http://www.nits.org.cn/uof3/zh-cn/2021/wordproc\">"
+			"  <字:主体_416A><字:段落_416B><字:句_419D><字:文本串_415B>YOZO_UOF3_SM4_DECRYPT_OK</字:文本串></字:句></字:段落_416B></字:主体_416A>"
+			"</字:文字处理文档_4226>"));
+		std::string inner_zip = build_zip_from_entries(inner_e);
+
+		const uint8_t pwd_salt[16] = {0x10,0x21,0x32,0x43,0x54,0x65,0x76,0x87,0x98,0xa9,0xba,0xcb,0xdc,0xed,0xfe,0x0f};
+		const uint8_t enc_salt[16] = {0xaa,0xbb,0xcc,0xdd,0xee,0xff,0x00,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0x99};
+		const uint8_t cek[16]      = {0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,0x10};
+		const uint8_t c_ver[8]     = {0x25,0xb2,0x31,0x7a,0x0c,0xb9,0xe1,0xf6};
+		const uint8_t c_key[8]     = {0x8b,0xfd,0xfe,0x85,0x30,0x61,0x34,0x4e};
+		const uint8_t c_iv[8]      = {0xea,0xa4,0x69,0xe7,0x3b,0x4b,0x3e,0x79};
+		const std::string pw_str = "secret123";
+		std::vector<uint8_t> pw_u16;
+		for (size_t i = 0; i < pw_str.size(); ++i) { pw_u16.push_back(static_cast<uint8_t>(pw_str[i])); pw_u16.push_back(0); }
+		const uint32_t iters = 1000;
+		SM3_CTX sm3_ctx;
+		uint8_t h[32];
+		sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, pwd_salt, 16); sm3_update(&sm3_ctx, pw_u16.data(), pw_u16.size()); sm3_finish(&sm3_ctx, h);
+		for (uint32_t i = 0; i < iters; ++i) {
+			uint8_t sb[4]; sbox32(i, sb);
+			sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, sb, 4); sm3_update(&sm3_ctx, h, 32); sm3_finish(&sm3_ctx, h);
+		}
+		uint8_t vdig[32], kek[32], kiv[32], cipher_val[16];
+		sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, h, 32); sm3_update(&sm3_ctx, c_ver, 8); sm3_finish(&sm3_ctx, vdig);
+		sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, h, 32); sm3_update(&sm3_ctx, c_key, 8); sm3_finish(&sm3_ctx, kek);
+		sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, h, 32); sm3_update(&sm3_ctx, c_iv, 8); sm3_finish(&sm3_ctx, kiv);
+		SM4_KEY k_kek; sm4_set_encrypt_key(&k_kek, kek);
+		uint8_t iv_tmp[16]; std::memcpy(iv_tmp, kiv, 16);
+		sm4_cfb_encrypt(&k_kek, SM4_CFB_128, iv_tmp, cek, 16, cipher_val);
+
+		const size_t chunk_sz = 4096u;
+		uint64_t orig_len = inner_zip.size();
+		size_t nchunks = (orig_len + chunk_sz - 1u) / chunk_sz;
+		std::string enc_bin;
+		enc_bin.resize(8u + nchunks * chunk_sz);
+		for (int b = 0; b < 8; ++b)
+			enc_bin[b] = static_cast<char>((orig_len >> (b * 8)) & 0xFFu);
+		SM4_KEY k_cek; sm4_set_encrypt_key(&k_cek, cek);
+		for (size_t c = 0; c < nchunks; ++c) {
+			uint8_t in_blk[4096], out_blk[4096], sb[4], civ[32], oiv[16];
+			std::memset(in_blk, 0, sizeof(in_blk));
+			size_t avail = inner_zip.size() - c * chunk_sz;
+			size_t take = avail > chunk_sz ? chunk_sz : avail;
+			std::memcpy(in_blk, inner_zip.data() + c * chunk_sz, take);
+			sbox32(static_cast<uint32_t>(c), sb);
+			sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, enc_salt, 16); sm3_update(&sm3_ctx, sb, 4); sm3_finish(&sm3_ctx, civ);
+			std::memcpy(oiv, civ, 16);
+			sm4_ofb_encrypt(&k_cek, oiv, in_blk, chunk_sz, out_blk);
+			std::memcpy(&enc_bin[8u + c * chunk_sz], out_blk, chunk_sz);
+		}
+
+		std::string enc_xml =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<安全:安全_F800 xmlns:安全=\"http://www.nits.org.cn/uof3/zh-cn/2021/security\" xmlns:xenc=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig\">"
+			"<安全:加密_F80A>"
+			"<ds:KeyInfo><ds:加密密钥><xenc:EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#sm4\"><xenc:KeySize>128</xenc:KeySize></xenc:EncryptionMethod>"
+			"<xenc:CipherData><xenc:CipherValue>" + b64_enc(cipher_val, 16) + "</xenc:CipherValue></xenc:CipherData></ds:加密密钥></ds:KeyInfo>"
+			"<xenc:CipherData><xenc:CipherReference URI=\"/security/encryptedData.bin\"/></xenc:CipherData>"
+			"<xenc:EncryptionProperties>"
+			"<xenc:EncryptionProperty><xenc:分块大小>16</xenc:分块大小></xenc:EncryptionProperty>"
+			"<xenc:EncryptionProperty><xenc:加密盐值>" + b64_enc(enc_salt, 16) + "</xenc:加密盐值></xenc:EncryptionProperty>"
+			"<xenc:EncryptionProperty><xenc:迭代运算次数>1000</xenc:迭代运算次数></xenc:EncryptionProperty>"
+			"<xenc:EncryptionProperty><xenc:密码盐值>" + b64_enc(pwd_salt, 16) + "</xenc:密码盐值></xenc:EncryptionProperty>"
+			"<xenc:EncryptionProperty><xenc:密码校验值><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#sm3\"/>"
+			"<ds:DigestValue>" + b64_enc(vdig, 32) + "</ds:DigestValue></xenc:密码校验值></xenc:EncryptionProperty>"
+			"</xenc:EncryptionProperties></安全:加密_F80A></安全:安全_F800>";
+
+		std::vector<std::pair<std::string, std::string> > outer_e;
+		outer_e.push_back(std::make_pair("uof.xml",
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?><uof:UOF_0000 xmlns:uof=\"http://www.nits.org.cn/uof3/zh-cn/2021/uof\"/>"));
+		outer_e.push_back(std::make_pair("security/encryption.xml", enc_xml));
+		outer_e.push_back(std::make_pair("security/encryptedData.bin", enc_bin));
+		ok &= assert_true(write_temp_file(p_uof3_yozo, build_zip_from_entries(outer_e)), "write Yozo UOF3 SM4 test file");
+
+		DocToTextExtractorParams* params = doctotext_create_extractor_params();
+		DocToTextException* exc = NULL;
+		doctotext_status st = DOCTOTEXT_STATUS_OK;
+
+		DocToTextExtractedData* d0 = doctotext_process_file_ex(p_uof3_yozo.c_str(), params, &st, &exc);
+		ok &= assert_true(st == DOCTOTEXT_STATUS_ENCRYPTED && d0 == NULL, "Yozo UOF3 without password -> ENCRYPTED");
+		if (d0) doctotext_free_extracted_data(d0);
+		if (exc) { doctotext_free_exception(exc); exc = NULL; }
+
+		doctotext_extractor_params_set_password(params, "badpass");
+		DocToTextExtractedData* d1 = doctotext_process_file_ex(p_uof3_yozo.c_str(), params, &st, &exc);
+		ok &= assert_true(st == DOCTOTEXT_STATUS_ENCRYPTED && d1 == NULL, "Yozo UOF3 wrong password -> ENCRYPTED");
+		if (d1) doctotext_free_extracted_data(d1);
+		if (exc) { doctotext_free_exception(exc); exc = NULL; }
+
+		doctotext_extractor_params_set_password(params, "secret123");
+		DocToTextExtractedData* d2 = doctotext_process_file_ex(p_uof3_yozo.c_str(), params, &st, &exc);
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && d2 != NULL &&
+		                  std::strstr(doctotext_extracted_data_get_text(d2), "YOZO_UOF3_SM4_DECRYPT_OK") != NULL,
+		                  "Yozo UOF3 explicit password SM4 decrypt");
+		if (d2) doctotext_free_extracted_data(d2);
+		if (exc) { doctotext_free_exception(exc); exc = NULL; }
+
+		doctotext_extractor_params_set_password(params, NULL);
+		doctotext_extractor_params_set_password_callback(params, &test_pw_cb, NULL);
+		DocToTextExtractedData* d3 = doctotext_process_file_ex(p_uof3_yozo.c_str(), params, &st, &exc);
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && d3 != NULL &&
+		                  std::strstr(doctotext_extracted_data_get_text(d3), "YOZO_UOF3_SM4_DECRYPT_OK") != NULL,
+		                  "Yozo UOF3 password callback SM4 decrypt");
+		if (d3) doctotext_free_extracted_data(d3);
+		if (exc) { doctotext_free_exception(exc); exc = NULL; }
+		doctotext_free_extractor_params(params);
+
+		PlainTextExtractor m_ext;
+		m_ext.setPassword("secret123");
+		Metadata meta;
+		ok &= assert_true(m_ext.extractMetadata(p_uof3_yozo, meta) && std::string(meta.author()) == "YozoEncAuthor",
+		                  "Yozo UOF3 encrypted metadata extraction");
+
+		// 10b. UOFParser::isEncryptedFile() with no/wrong/right password on Yozo SM4 and ZipCrypto UOF3
+		{
+			ok &= assert_true(write_temp_file(p_uof3_zip_enc, build_zip_from_entries(inner_e, "secret123")), "write ZipCrypto UOF3 test file");
+
+			UOFParser u_none(p_uof3_yozo);
+			ok &= assert_true(u_none.isEncryptedFile(), "Yozo UOF3 isEncryptedFile() no password -> true");
+			UOFParser u_bad(p_uof3_yozo);
+			u_bad.setPassword("badpass");
+			ok &= assert_true(u_bad.isEncryptedFile(), "Yozo UOF3 isEncryptedFile() wrong password -> true");
+			UOFParser u_ok(p_uof3_yozo);
+			u_ok.setPassword("secret123");
+			ok &= assert_true(!u_ok.isEncryptedFile(), "Yozo UOF3 isEncryptedFile() right password -> false");
+
+			UOFParser z_none(p_uof3_zip_enc);
+			ok &= assert_true(z_none.isEncryptedFile(), "ZipCrypto UOF3 isEncryptedFile() no password -> true");
+			UOFParser z_bad(p_uof3_zip_enc);
+			z_bad.setPassword("badpass");
+			ok &= assert_true(z_bad.isEncryptedFile(), "ZipCrypto UOF3 isEncryptedFile() wrong password -> true");
+			UOFParser z_ok(p_uof3_zip_enc);
+			z_ok.setPassword("secret123");
+			ok &= assert_true(!z_ok.isEncryptedFile(), "ZipCrypto UOF3 isEncryptedFile() right password -> false");
+
+			// Also verify stub/unsupported encryption.xml fails with wrong & arbitrary password cleanly
+			UOFParser s_bad(p_uof3_enc);
+			s_bad.setPassword("secret123");
+			ok &= assert_true(s_bad.isEncryptedFile(), "Unsupported UOF3 encryption.xml isEncryptedFile() -> true");
+		}
+
+		// 10c. Corrupted/truncated encryptedData.bin: wrong password -> ENCRYPTED, right password -> ERROR
+		{
+			std::vector<std::pair<std::string, std::string> > corrupt_e;
+			corrupt_e.push_back(std::make_pair("uof.xml",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?><uof:UOF_0000 xmlns:uof=\"http://www.nits.org.cn/uof3/zh-cn/2021/uof\"/>"));
+			corrupt_e.push_back(std::make_pair("security/encryption.xml", enc_xml));
+			corrupt_e.push_back(std::make_pair("security/encryptedData.bin", enc_bin.substr(0, 12)));
+			ok &= assert_true(write_temp_file(p_uof3_yozo_corrupt, build_zip_from_entries(corrupt_e)), "write corrupt Yozo UOF3");
+
+			UOFParser c_bad_u(p_uof3_yozo_corrupt);
+			c_bad_u.setPassword("badpass");
+			ok &= assert_true(c_bad_u.isEncryptedFile(), "Corrupt Yozo UOF3 isEncryptedFile() wrong password -> true");
+			UOFParser c_ok_u(p_uof3_yozo_corrupt);
+			c_ok_u.setPassword("secret123");
+			ok &= assert_true(!c_ok_u.isEncryptedFile(), "Corrupt Yozo UOF3 isEncryptedFile() right password -> false");
+
+			DocToTextExtractorParams* cp = doctotext_create_extractor_params();
+			DocToTextException* cexc = NULL;
+			doctotext_status cst = DOCTOTEXT_STATUS_OK;
+
+			doctotext_extractor_params_set_password(cp, "badpass");
+			DocToTextExtractedData* cd_bad = doctotext_process_file_ex(p_uof3_yozo_corrupt.c_str(), cp, &cst, &cexc);
+			ok &= assert_true(cst == DOCTOTEXT_STATUS_ENCRYPTED && cd_bad == NULL, "Corrupt Yozo UOF3 wrong password -> ENCRYPTED");
+			if (cd_bad) doctotext_free_extracted_data(cd_bad);
+			if (cexc) { doctotext_free_exception(cexc); cexc = NULL; }
+
+			doctotext_extractor_params_set_password(cp, "secret123");
+			DocToTextExtractedData* cd_ok = doctotext_process_file_ex(p_uof3_yozo_corrupt.c_str(), cp, &cst, &cexc);
+			ok &= assert_true(cst == DOCTOTEXT_STATUS_ERROR && cd_ok == NULL, "Corrupt Yozo UOF3 right password -> ERROR (not ENCRYPTED)");
+			if (cd_ok) doctotext_free_extracted_data(cd_ok);
+			if (cexc) { doctotext_free_exception(cexc); cexc = NULL; }
+			doctotext_free_extractor_params(cp);
+		}
+
+		// 10d. Non-ASCII UTF-8 BMP + surrogate-pair emoji password ("密码🔑123")
+		{
+			const char* utf8_pw = "\xE5\xAF\x86\xE7\xA0\x81\xF0\x9F\x94\x91" "123";
+			const uint8_t pw_u16_exp[] = {
+				0xC6, 0x5B, // U+5BC6 '密'
+				0x01, 0x78, // U+7801 '码'
+				0x3D, 0xD8, // high surrogate for U+1F511 '🔑'
+				0x11, 0xDD, // low surrogate for U+1F511 '🔑'
+				0x31, 0x00, 0x32, 0x00, 0x33, 0x00 // "123"
+			};
+			uint8_t uh[32], uvdig[32], ukek[32], ukiv[32], ucval[16];
+			sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, pwd_salt, 16); sm3_update(&sm3_ctx, pw_u16_exp, sizeof(pw_u16_exp)); sm3_finish(&sm3_ctx, uh);
+			for (uint32_t i = 0; i < iters; ++i) {
+				uint8_t sb[4]; sbox32(i, sb);
+				sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, sb, 4); sm3_update(&sm3_ctx, uh, 32); sm3_finish(&sm3_ctx, uh);
+			}
+			sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, uh, 32); sm3_update(&sm3_ctx, c_ver, 8); sm3_finish(&sm3_ctx, uvdig);
+			sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, uh, 32); sm3_update(&sm3_ctx, c_key, 8); sm3_finish(&sm3_ctx, ukek);
+			sm3_init(&sm3_ctx); sm3_update(&sm3_ctx, uh, 32); sm3_update(&sm3_ctx, c_iv, 8); sm3_finish(&sm3_ctx, ukiv);
+			SM4_KEY uk_kek; sm4_set_encrypt_key(&uk_kek, ukek);
+			uint8_t uiv_tmp[16]; std::memcpy(uiv_tmp, ukiv, 16);
+			sm4_cfb_encrypt(&uk_kek, SM4_CFB_128, uiv_tmp, cek, 16, ucval);
+
+			std::string u_enc_xml =
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<安全:安全_F800 xmlns:安全=\"http://www.nits.org.cn/uof3/zh-cn/2021/security\" xmlns:xenc=\"http://www.w3.org/2001/04/xmlenc#\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig\">"
+				"<安全:加密_F80A>"
+				"<ds:KeyInfo><ds:加密密钥><xenc:EncryptionMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#sm4\"><xenc:KeySize>128</xenc:KeySize></xenc:EncryptionMethod>"
+				"<xenc:CipherData><xenc:CipherValue>" + b64_enc(ucval, 16) + "</xenc:CipherValue></xenc:CipherData></ds:加密密钥></ds:KeyInfo>"
+				"<xenc:CipherData><xenc:CipherReference URI=\"/security/encryptedData.bin\"/></xenc:CipherData>"
+				"<xenc:EncryptionProperties>"
+				"<xenc:EncryptionProperty><xenc:分块大小>16</xenc:分块大小></xenc:EncryptionProperty>"
+				"<xenc:EncryptionProperty><xenc:加密盐值>" + b64_enc(enc_salt, 16) + "</xenc:EncryptionProperty>"
+				"<xenc:EncryptionProperty><xenc:迭代运算次数>1000</xenc:迭代运算次数></xenc:EncryptionProperty>"
+				"<xenc:EncryptionProperty><xenc:密码盐值>" + b64_enc(pwd_salt, 16) + "</xenc:密码盐值></xenc:EncryptionProperty>"
+				"<xenc:EncryptionProperty><xenc:密码校验值><ds:DigestMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#sm3\"/>"
+				"<ds:DigestValue>" + b64_enc(uvdig, 32) + "</ds:DigestValue></xenc:密码校验值></xenc:EncryptionProperty>"
+				"</xenc:EncryptionProperties></安全:加密_F80A></安全:安全_F800>";
+
+			std::vector<std::pair<std::string, std::string> > u8_outer;
+			u8_outer.push_back(std::make_pair("uof.xml",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?><uof:UOF_0000 xmlns:uof=\"http://www.nits.org.cn/uof3/zh-cn/2021/uof\"/>"));
+			u8_outer.push_back(std::make_pair("security/encryption.xml", u_enc_xml));
+			u8_outer.push_back(std::make_pair("security/encryptedData.bin", enc_bin));
+			ok &= assert_true(write_temp_file(p_uof3_yozo_utf8, build_zip_from_entries(u8_outer)), "write UTF-8 password Yozo UOF3");
+
+			DocToTextExtractorParams* up = doctotext_create_extractor_params();
+			DocToTextException* uexc = NULL;
+			doctotext_status ust = DOCTOTEXT_STATUS_OK;
+
+			doctotext_extractor_params_set_password(up, "badpass");
+			DocToTextExtractedData* ud_bad = doctotext_process_file_ex(p_uof3_yozo_utf8.c_str(), up, &ust, &uexc);
+			ok &= assert_true(ust == DOCTOTEXT_STATUS_ENCRYPTED && ud_bad == NULL, "UTF-8 Yozo UOF3 wrong password -> ENCRYPTED");
+			if (ud_bad) doctotext_free_extracted_data(ud_bad);
+			if (uexc) { doctotext_free_exception(uexc); uexc = NULL; }
+
+			doctotext_extractor_params_set_password(up, utf8_pw);
+			DocToTextExtractedData* ud_ok = doctotext_process_file_ex(p_uof3_yozo_utf8.c_str(), up, &ust, &uexc);
+			ok &= assert_true(ust == DOCTOTEXT_STATUS_OK && ud_ok != NULL &&
+			                  std::strstr(doctotext_extracted_data_get_text(ud_ok), "YOZO_UOF3_SM4_DECRYPT_OK") != NULL,
+			                  "UTF-8 multibyte + surrogate password Yozo UOF3 decrypt");
+			if (ud_ok) doctotext_free_extracted_data(ud_ok);
+			if (uexc) { doctotext_free_exception(uexc); uexc = NULL; }
+			doctotext_free_extractor_params(up);
+		}
+	}
+
 	std::remove(p_ofd.c_str());
 	std::remove(p_uof3.c_str());
 	std::remove(p_uof1.c_str());
@@ -758,6 +1115,10 @@ int main()
 	std::remove(p_ofd_ctm.c_str());
 	std::remove(p_uof3_oob.c_str());
 	std::remove(p_zip_bomb.c_str());
+	std::remove(p_uof3_yozo.c_str());
+	std::remove(p_uof3_zip_enc.c_str());
+	std::remove(p_uof3_yozo_corrupt.c_str());
+	std::remove(p_uof3_yozo_utf8.c_str());
 
 	if (!ok)
 		return 1;

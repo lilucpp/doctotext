@@ -1,11 +1,21 @@
 #include "uof_parser.h"
 
+#define ENABLE_SM4_OFB
+#define ENABLE_SM4_CFB
+extern "C"
+{
+#include "gmssl/mem.h"
+#include "gmssl/sm3.h"
+#include "gmssl/sm4.h"
+}
+
 #include "xml_dom_utils.h"
 #include "embedded_object_extractor.h"
 #include "metadata.h"
 #include "misc.h"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -166,6 +176,160 @@ namespace
 
 	static const int kMaxUofXmlDepth = 32;
 	static const int kMaxUofCols = 16384;
+	static const uint32_t kMaxYozoIterations = 1000000u;
+	static const size_t kYozoChunkSize = 4096u;
+	static const size_t kMaxUofDecryptedZipBytes = static_cast<size_t>(128) * 1024u * 1024u;
+
+	const uint8_t kYozoSbox[256] = {
+		0x9c,0x42,0x50,0xf4,0x91,0xef,0x98,0x7a,0x33,0x54,0x0b,0x43,0xed,0xcf,0xac,0x62,
+		0x47,0x07,0xa7,0xfc,0xf3,0x73,0x17,0xba,0x83,0x59,0x3c,0x19,0xe6,0x85,0x4f,0xa8,
+		0x68,0x6b,0x81,0xb2,0x71,0x64,0xda,0x8b,0xf8,0xeb,0x0f,0x4b,0x70,0x56,0x9d,0x35,
+		0x1e,0x24,0x0e,0x5e,0x63,0x58,0xd1,0xa2,0x25,0x22,0x7c,0x3b,0x01,0x21,0x78,0x87,
+		0xea,0xbf,0x8a,0xd2,0x40,0xc7,0x38,0xb5,0xa3,0xf7,0xf2,0xce,0xf9,0x61,0x15,0xa1,
+		0xe0,0xae,0x5d,0xa4,0x9b,0x34,0x1a,0x55,0xad,0x93,0x32,0x30,0xf5,0x8c,0xb1,0xe3,
+		0x1d,0xf6,0xe2,0x2e,0x82,0x66,0xca,0x60,0xc0,0x29,0x23,0xab,0x0d,0x53,0x4e,0x6f,
+		0xd5,0xdb,0x37,0x45,0xde,0xfd,0x8e,0x2f,0x03,0xff,0x6a,0x72,0x6d,0x6c,0x5b,0x51,
+		0xd6,0x90,0xe9,0xfe,0xcc,0xe1,0x3d,0xb7,0x16,0xb6,0x14,0xc2,0x28,0xfb,0x2c,0x05,
+		0x8d,0x1b,0xaf,0x92,0xbb,0xdd,0xbc,0x7f,0x11,0xd9,0x5c,0x41,0x1f,0x10,0x5a,0xd8,
+		0x0a,0xc1,0x31,0x88,0xa5,0xcd,0x7b,0xbd,0x2d,0x74,0xd0,0x12,0xb8,0xe5,0xb4,0xb0,
+		0xd4,0x00,0x46,0x57,0x9f,0xd3,0x27,0x52,0x4c,0x36,0x02,0xe7,0xa0,0xc4,0xc8,0x9e,
+		0xe4,0xb3,0x1c,0xa9,0xc9,0x08,0xe8,0x95,0x80,0xdf,0x94,0xfa,0x75,0x8f,0x3f,0xa6,
+		0x89,0x69,0x97,0x4a,0x0c,0x96,0x77,0x7e,0x65,0xb9,0xf1,0x09,0xc5,0x6e,0xc6,0x84,
+		0x18,0xf0,0x7d,0xec,0x3a,0xdc,0x4d,0x20,0x79,0xee,0x5f,0x3e,0xd7,0xcb,0x39,0x48,
+		0x2b,0x67,0x9a,0x76,0x2a,0xbe,0x04,0xc3,0xaa,0x44,0x13,0x26,0x49,0x86,0x06,0x99
+	};
+
+	const uint8_t kYozoCVerify[8] = {0x25,0xb2,0x31,0x7a,0x0c,0xb9,0xe1,0xf6};
+	const uint8_t kYozoCKey[8]    = {0x8b,0xfd,0xfe,0x85,0x30,0x61,0x34,0x4e};
+	const uint8_t kYozoCIV[8]     = {0xea,0xa4,0x69,0xe7,0x3b,0x4b,0x3e,0x79};
+
+	inline void yozoSboxLe32(uint32_t n, uint8_t out[4])
+	{
+		out[0] = kYozoSbox[n & 0xFFu];
+		out[1] = kYozoSbox[(n >> 8) & 0xFFu];
+		out[2] = kYozoSbox[(n >> 16) & 0xFFu];
+		out[3] = kYozoSbox[(n >> 24) & 0xFFu];
+	}
+
+	struct ScopedSecretString
+	{
+		std::string& ref;
+		explicit ScopedSecretString(std::string& s) : ref(s) {}
+		~ScopedSecretString()
+		{
+			if (!ref.empty())
+				gmssl_secure_clear(&ref[0], ref.size());
+		}
+		ScopedSecretString(const ScopedSecretString&) = delete;
+		ScopedSecretString& operator=(const ScopedSecretString&) = delete;
+	};
+
+	struct ScopedSecretVec
+	{
+		std::vector<uint8_t>& ref;
+		explicit ScopedSecretVec(std::vector<uint8_t>& v) : ref(v) {}
+		~ScopedSecretVec()
+		{
+			if (!ref.empty())
+				gmssl_secure_clear(&ref[0], ref.size());
+		}
+		ScopedSecretVec(const ScopedSecretVec&) = delete;
+		ScopedSecretVec& operator=(const ScopedSecretVec&) = delete;
+	};
+
+	void utf8ToUtf16LeBytes(const std::string& utf8, std::vector<uint8_t>& out)
+	{
+		out.clear();
+		out.reserve(utf8.size() * 2u);
+		const size_t n = utf8.size();
+		size_t i = 0;
+		auto emit16 = [&out](uint16_t u) {
+			out.push_back(static_cast<uint8_t>(u & 0xFFu));
+			out.push_back(static_cast<uint8_t>((u >> 8) & 0xFFu));
+		};
+		while (i < n)
+		{
+			uint8_t b0 = static_cast<uint8_t>(utf8[i]);
+			uint32_t cp = 0xFFFDu;
+			if (b0 < 0x80u)
+			{
+				cp = b0;
+				++i;
+			}
+			else if ((b0 & 0xE0u) == 0xC0u && i + 1 < n)
+			{
+				uint8_t b1 = static_cast<uint8_t>(utf8[i + 1]);
+				if ((b1 & 0xC0u) == 0x80u && b0 >= 0xC2u)
+				{
+					cp = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+					i += 2;
+				}
+				else
+					++i;
+			}
+			else if ((b0 & 0xF0u) == 0xE0u && i + 2 < n)
+			{
+				uint8_t b1 = static_cast<uint8_t>(utf8[i + 1]);
+				uint8_t b2 = static_cast<uint8_t>(utf8[i + 2]);
+				if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u)
+				{
+					uint32_t cand = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+					if (cand >= 0x0800u && !(cand >= 0xD800u && cand <= 0xDFFFu))
+					{
+						cp = cand;
+						i += 3;
+					}
+					else
+						++i;
+				}
+				else
+					++i;
+			}
+			else if ((b0 & 0xF8u) == 0xF0u && i + 3 < n)
+			{
+				uint8_t b1 = static_cast<uint8_t>(utf8[i + 1]);
+				uint8_t b2 = static_cast<uint8_t>(utf8[i + 2]);
+				uint8_t b3 = static_cast<uint8_t>(utf8[i + 3]);
+				if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u)
+				{
+					uint32_t cand = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+					if (cand >= 0x10000u && cand <= 0x10FFFFu)
+					{
+						cp = cand;
+						i += 4;
+					}
+					else
+						++i;
+				}
+				else
+					++i;
+			}
+			else
+			{
+				++i;
+			}
+			if (cp <= 0xFFFFu)
+			{
+				emit16(static_cast<uint16_t>(cp));
+			}
+			else
+			{
+				cp -= 0x10000u;
+				emit16(static_cast<uint16_t>(0xD800u + (cp >> 10)));
+				emit16(static_cast<uint16_t>(0xDC00u + (cp & 0x3FFu)));
+			}
+		}
+	}
+
+	struct YozoEncryptionParams
+	{
+		std::vector<unsigned char> cipher_value;
+		std::vector<unsigned char> enc_salt;
+		std::vector<unsigned char> pwd_salt;
+		std::vector<unsigned char> digest_value;
+		uint32_t iterations;
+		YozoEncryptionParams() : iterations(0) {}
+	};
 
 	std::string toAsciiLowerStr(const std::string& s)
 	{
@@ -1310,6 +1474,290 @@ struct UOFParser::Implementation
 		}
 		return false;
 	}
+
+	xmlNodePtr findSubtreeNodeByLocalName(xmlNodePtr root, const char* target, int depth = 0)
+	{
+		if (!root || !target || depth > kMaxUofXmlDepth)
+			return NULL;
+		for (xmlNodePtr ch = root->children; ch != NULL; ch = ch->next)
+		{
+			if (ch->type != XML_ELEMENT_NODE)
+				continue;
+			if (uofBaseName(ch) == target)
+				return ch;
+			xmlNodePtr found = findSubtreeNodeByLocalName(ch, target, depth + 1);
+			if (found)
+				return found;
+		}
+		return NULL;
+	}
+
+	bool parseYozoEncryptionXml(const std::string& xml,
+	                            XmlParseMode mode,
+	                            YozoEncryptionParams& out)
+	{
+		XmlDocGuard doc(parseXmlBuffer(xml, mode, m_manage_xml_parser));
+		xmlNodePtr root = doc.doc ? xmlDocGetRootElement(doc.doc) : NULL;
+		if (!root)
+			return false;
+
+		xmlNodePtr key_node = findSubtreeNodeByLocalName(root, "加密密钥");
+		xmlNodePtr verify_node = findSubtreeNodeByLocalName(root, "密码校验值");
+
+		if (key_node)
+		{
+			xmlNodePtr em = findSubtreeNodeByLocalName(key_node, "EncryptionMethod");
+			if (em)
+			{
+				std::string alg = toAsciiLowerStr(xmlAttrValue(em, "Algorithm"));
+				if (!alg.empty() && alg.find("sm4") == std::string::npos)
+					return false;
+			}
+			xmlNodePtr ks = findSubtreeNodeByLocalName(key_node, "KeySize");
+			if (ks)
+			{
+				int kbits = parseBoundedInt(trimAscii(xmlNodeText(ks)), 1, 1024, 0);
+				if (kbits != 128)
+					return false;
+			}
+		}
+		if (verify_node)
+		{
+			xmlNodePtr dm = findSubtreeNodeByLocalName(verify_node, "DigestMethod");
+			if (dm)
+			{
+				std::string alg = toAsciiLowerStr(xmlAttrValue(dm, "Algorithm"));
+				if (!alg.empty() && alg.find("sm3") == std::string::npos)
+					return false;
+			}
+		}
+
+		xmlNodePtr cv_node = findSubtreeNodeByLocalName(key_node ? key_node : root, "CipherValue");
+		xmlNodePtr es_node = findSubtreeNodeByLocalName(root, "加密盐值");
+		xmlNodePtr it_node = findSubtreeNodeByLocalName(root, "迭代运算次数");
+		xmlNodePtr ps_node = findSubtreeNodeByLocalName(root, "密码盐值");
+		xmlNodePtr dv_node = findSubtreeNodeByLocalName(verify_node ? verify_node : root, "DigestValue");
+		if (!cv_node || !es_node || !it_node || !ps_node || !dv_node)
+			return false;
+
+		std::string iter_str = trimAscii(xmlNodeText(it_node));
+		char* endp = NULL;
+		long iter_val = std::strtol(iter_str.c_str(), &endp, 10);
+		if (iter_str.empty() || endp == iter_str.c_str() || *endp != '\0' ||
+		    iter_val < 1L || iter_val > static_cast<long>(kMaxYozoIterations))
+		{
+			return false;
+		}
+		out.iterations = static_cast<uint32_t>(iter_val);
+
+		if (!base64Decode(trimAscii(xmlNodeText(cv_node)), out.cipher_value) ||
+		    !base64Decode(trimAscii(xmlNodeText(es_node)), out.enc_salt) ||
+		    !base64Decode(trimAscii(xmlNodeText(ps_node)), out.pwd_salt) ||
+		    !base64Decode(trimAscii(xmlNodeText(dv_node)), out.digest_value))
+		{
+			return false;
+		}
+
+		return out.cipher_value.size() == SM4_KEY_SIZE &&
+		       out.enc_salt.size() == SM4_BLOCK_SIZE &&
+		       out.pwd_salt.size() == SM4_BLOCK_SIZE &&
+		       out.digest_value.size() == SM3_DIGEST_SIZE;
+	}
+
+	bool decryptYozoEncryptedPackage(const YozoEncryptionParams& p,
+	                                 const std::string& enc_data,
+	                                 const std::string& password,
+	                                 std::string& out_plain_zip,
+	                                 bool& out_wrong_password)
+	{
+		out_plain_zip.clear();
+		out_wrong_password = false;
+
+		std::vector<uint8_t> pwd_u16;
+		ScopedSecretVec pwd_u16_guard(pwd_u16);
+		utf8ToUtf16LeBytes(password, pwd_u16);
+
+		uint8_t h[SM3_DIGEST_SIZE];
+		uint8_t vdig[SM3_DIGEST_SIZE];
+		uint8_t kek[SM3_DIGEST_SIZE];
+		uint8_t kek_iv[SM3_DIGEST_SIZE];
+		uint8_t cek[SM4_KEY_SIZE];
+		SM3_CTX sm3_ctx;
+		SM4_KEY k_kek;
+		SM4_KEY k_cek;
+
+		auto wipe_all = [&]() {
+			gmssl_secure_clear(h, sizeof(h));
+			gmssl_secure_clear(vdig, sizeof(vdig));
+			gmssl_secure_clear(kek, sizeof(kek));
+			gmssl_secure_clear(kek_iv, sizeof(kek_iv));
+			gmssl_secure_clear(cek, sizeof(cek));
+			gmssl_secure_clear(&sm3_ctx, sizeof(sm3_ctx));
+			gmssl_secure_clear(&k_kek, sizeof(k_kek));
+			gmssl_secure_clear(&k_cek, sizeof(k_cek));
+		};
+
+		sm3_init(&sm3_ctx);
+		sm3_update(&sm3_ctx, p.pwd_salt.data(), p.pwd_salt.size());
+		if (!pwd_u16.empty())
+			sm3_update(&sm3_ctx, pwd_u16.data(), pwd_u16.size());
+		sm3_finish(&sm3_ctx, h);
+
+		for (uint32_t i = 0; i < p.iterations; ++i)
+		{
+			uint8_t sb[4];
+			yozoSboxLe32(i, sb);
+			sm3_init(&sm3_ctx);
+			sm3_update(&sm3_ctx, sb, sizeof(sb));
+			sm3_update(&sm3_ctx, h, sizeof(h));
+			sm3_finish(&sm3_ctx, h);
+		}
+
+		sm3_init(&sm3_ctx);
+		sm3_update(&sm3_ctx, h, sizeof(h));
+		sm3_update(&sm3_ctx, kYozoCVerify, sizeof(kYozoCVerify));
+		sm3_finish(&sm3_ctx, vdig);
+		if (gmssl_secure_memcmp(vdig, p.digest_value.data(), SM3_DIGEST_SIZE) != 0)
+		{
+			wipe_all();
+			out_wrong_password = true;
+			return false;
+		}
+
+		if (enc_data.size() < 8u)
+		{
+			wipe_all();
+			return false;
+		}
+		uint64_t orig_len64 = 0;
+		for (int b = 0; b < 8; ++b)
+			orig_len64 |= static_cast<uint64_t>(static_cast<uint8_t>(enc_data[b])) << (b * 8);
+		if (orig_len64 == 0 || orig_len64 > static_cast<uint64_t>(kMaxUofDecryptedZipBytes))
+		{
+			wipe_all();
+			return false;
+		}
+		size_t orig_len = static_cast<size_t>(orig_len64);
+		size_t num_chunks = (orig_len + kYozoChunkSize - 1u) / kYozoChunkSize;
+		size_t tail_len = orig_len % kYozoChunkSize;
+		if (num_chunks > (enc_data.size() - 8u) / kYozoChunkSize)
+		{
+			wipe_all();
+			return false;
+		}
+
+		sm3_init(&sm3_ctx);
+		sm3_update(&sm3_ctx, h, sizeof(h));
+		sm3_update(&sm3_ctx, kYozoCKey, sizeof(kYozoCKey));
+		sm3_finish(&sm3_ctx, kek);
+
+		sm3_init(&sm3_ctx);
+		sm3_update(&sm3_ctx, h, sizeof(h));
+		sm3_update(&sm3_ctx, kYozoCIV, sizeof(kYozoCIV));
+		sm3_finish(&sm3_ctx, kek_iv);
+
+		sm4_set_encrypt_key(&k_kek, kek);
+		uint8_t cfb_iv[SM4_BLOCK_SIZE];
+		std::memcpy(cfb_iv, kek_iv, sizeof(cfb_iv));
+		sm4_cfb_decrypt(&k_kek, SM4_CFB_128, cfb_iv, p.cipher_value.data(), SM4_KEY_SIZE, cek);
+		gmssl_secure_clear(cfb_iv, sizeof(cfb_iv));
+
+		sm4_set_encrypt_key(&k_cek, cek);
+		out_plain_zip.resize(orig_len);
+		uint8_t plain_blk[kYozoChunkSize];
+		const uint8_t* enc_ptr = reinterpret_cast<const uint8_t*>(enc_data.data()) + 8u;
+		for (size_t idx = 0; idx < num_chunks; ++idx)
+		{
+			uint8_t sb[4];
+			uint8_t civ[SM3_DIGEST_SIZE];
+			yozoSboxLe32(static_cast<uint32_t>(idx), sb);
+			sm3_init(&sm3_ctx);
+			sm3_update(&sm3_ctx, p.enc_salt.data(), p.enc_salt.size());
+			sm3_update(&sm3_ctx, sb, sizeof(sb));
+			sm3_finish(&sm3_ctx, civ);
+
+			uint8_t ofb_iv[SM4_BLOCK_SIZE];
+			std::memcpy(ofb_iv, civ, sizeof(ofb_iv));
+			sm4_ofb_encrypt(&k_cek, ofb_iv, enc_ptr + idx * kYozoChunkSize, kYozoChunkSize, plain_blk);
+			size_t copy_n = (idx + 1u == num_chunks && tail_len > 0) ? tail_len : kYozoChunkSize;
+			std::memcpy(&out_plain_zip[idx * kYozoChunkSize], plain_blk, copy_n);
+			gmssl_secure_clear(civ, sizeof(civ));
+			gmssl_secure_clear(ofb_iv, sizeof(ofb_iv));
+		}
+		gmssl_secure_clear(plain_blk, sizeof(plain_blk));
+		wipe_all();
+		return true;
+	}
+
+	bool openResolvedUofZip(DocToTextUnzip& zipfile,
+	                        std::string& decrypted_zip_backing,
+	                        XmlParseMode mode,
+	                        bool& out_encrypted)
+	{
+		out_encrypted = false;
+		decrypted_zip_backing.clear();
+
+		if (!openZipSource(m_buffer ? NULL : &m_file_name, m_buffer, m_buffer_size, zipfile, *m_log_stream))
+			return false;
+
+		if (zipfile.exists("security/encryption.xml") && zipfile.exists("security/encryptedData.bin"))
+		{
+			if (!m_has_password)
+			{
+				out_encrypted = true;
+				zipfile.close();
+				return false;
+			}
+			std::string enc_xml;
+			std::string enc_data;
+			bool xml_enc = false;
+			bool data_enc = false;
+			static const size_t kMaxEncXmlBytes = static_cast<size_t>(1) * 1024u * 1024u;
+			static const size_t kMaxEncBinBytes = kMaxUofDecryptedZipBytes + kYozoChunkSize + 8u;
+			if (!readZipEntryBounded(zipfile, "security/encryption.xml", m_has_password, m_password, kMaxEncXmlBytes, enc_xml, xml_enc) ||
+			    !readZipEntryBounded(zipfile, "security/encryptedData.bin", m_has_password, m_password, kMaxEncBinBytes, enc_data, data_enc))
+			{
+				out_encrypted = true;
+				zipfile.close();
+				return false;
+			}
+			YozoEncryptionParams params;
+			if (!parseYozoEncryptionXml(enc_xml, mode, params))
+			{
+				out_encrypted = true;
+				zipfile.close();
+				return false;
+			}
+			bool wrong_pw = false;
+			if (!decryptYozoEncryptedPackage(params, enc_data, m_password, decrypted_zip_backing, wrong_pw))
+			{
+				if (!decrypted_zip_backing.empty())
+					gmssl_secure_clear(&decrypted_zip_backing[0], decrypted_zip_backing.size());
+				decrypted_zip_backing.clear();
+				out_encrypted = wrong_pw;
+				zipfile.close();
+				return false;
+			}
+			zipfile.close();
+			if (!openZipSource(NULL, decrypted_zip_backing.data(), decrypted_zip_backing.size(), zipfile, *m_log_stream))
+			{
+				if (!decrypted_zip_backing.empty())
+					gmssl_secure_clear(&decrypted_zip_backing[0], decrypted_zip_backing.size());
+				decrypted_zip_backing.clear();
+				return false;
+			}
+			return true;
+		}
+
+		bool zip_enc = false;
+		if (hasUofSecurityEncryption(zipfile, mode, zip_enc))
+		{
+			out_encrypted = true;
+			zipfile.close();
+			return false;
+		}
+		return true;
+	}
 };
 
 UOFParser::UOFParser(const std::string& file_name)
@@ -1328,6 +1776,8 @@ UOFParser::UOFParser(const char* buffer, size_t size)
 
 UOFParser::~UOFParser()
 {
+	if (!impl->m_password.empty())
+		gmssl_secure_clear(&impl->m_password[0], impl->m_password.size());
 	delete impl;
 }
 
@@ -1433,7 +1883,46 @@ bool UOFParser::isUOF()
 
 bool UOFParser::isEncryptedFile()
 {
-	isUOF();
+	bool is_uof = isUOF();
+	if (!impl->sourceHasZipMagic())
+		return impl->m_encrypted;
+	if (!is_uof && !impl->m_encrypted)
+		return false;
+	if (impl->m_encrypted && !impl->m_has_password)
+		return true;
+
+	std::string backing;
+	ScopedSecretString backing_guard(backing);
+	DocToTextUnzip zipfile;
+	bool enc = false;
+	if (impl->openResolvedUofZip(zipfile, backing, PARSE_XML, enc))
+	{
+		bool still_enc = false;
+		if (zipfile.hasEncryptedEntries())
+		{
+			std::vector<std::string> files;
+			zipfile.getFileList(files);
+			for (size_t i = 0; i < files.size(); ++i)
+			{
+				if (zipfile.isEncryptedEntry(files[i]))
+				{
+					std::string dummy;
+					bool e = false;
+					if (!readZipEntryAuto(zipfile, files[i], impl->m_has_password, impl->m_password, dummy, e, 1) && e)
+					{
+						still_enc = true;
+						break;
+					}
+				}
+			}
+		}
+		zipfile.close();
+		impl->m_encrypted = still_enc;
+	}
+	else
+	{
+		impl->m_encrypted = enc;
+	}
 	return impl->m_encrypted;
 }
 
@@ -1454,19 +1943,14 @@ std::string UOFParser::plainText(XmlParseMode mode, FormattingStyle& formatting)
 
 	if (impl->sourceHasZipMagic())
 	{
+		std::string decrypted_zip_backing;
+		ScopedSecretString decrypted_zip_guard(decrypted_zip_backing);
 		DocToTextUnzip zipfile;
-		if (!openZipSource(impl->m_buffer ? NULL : &impl->m_file_name, impl->m_buffer, impl->m_buffer_size, zipfile, *impl->m_log_stream))
-		{
-			impl->m_error = true;
-			return "";
-		}
-
 		bool enc = false;
-		if (impl->hasUofSecurityEncryption(zipfile, mode, enc))
+		if (!impl->openResolvedUofZip(zipfile, decrypted_zip_backing, mode, enc))
 		{
-			impl->m_encrypted = true;
+			impl->m_encrypted = enc;
 			impl->m_error = true;
-			zipfile.close();
 			return "";
 		}
 
@@ -1968,9 +2452,13 @@ Metadata UOFParser::metaData()
 
 	if (impl->sourceHasZipMagic())
 	{
+		std::string decrypted_zip_backing;
+		ScopedSecretString decrypted_zip_guard(decrypted_zip_backing);
 		DocToTextUnzip zipfile;
-		if (!openZipSource(impl->m_buffer ? NULL : &impl->m_file_name, impl->m_buffer, impl->m_buffer_size, zipfile, *impl->m_log_stream))
+		bool sec_enc = false;
+		if (!impl->openResolvedUofZip(zipfile, decrypted_zip_backing, PARSE_XML, sec_enc))
 		{
+			impl->m_encrypted = sec_enc;
 			impl->m_error = true;
 			return meta;
 		}

@@ -231,7 +231,7 @@ poppler_ccitt: poppler_ccitt/libpoppler_ccitt.a
 poppler_ccitt/libpoppler_ccitt.a:
 	cd poppler_ccitt && $(MAKE) CXX="$(CXX)" CXXFLAGS="$(ARCH_FLAGS) -O2 -std=c++14"
 
-.PHONY: jbig2dec poppler_ccitt poppler_decrypt snappy clean
+.PHONY: jbig2dec poppler_ccitt poppler_decrypt gmssl_lite snappy clean
 
 poppler_decrypt: poppler_decrypt/libpoppler_decrypt.a
 
@@ -244,6 +244,11 @@ snappy: snappy/libsnappy.a
 
 snappy/libsnappy.a: snappy/snappy.cc snappy/snappy-sinksource.cc snappy/snappy-stubs-internal.cc snappy/Makefile snappy/snappy-stubs-public.h
 	cd snappy && $(MAKE) CXX="$(CXX)" CXXFLAGS="$(ARCH_FLAGS) -O2 -std=c++14 $(SNAPPY_ABI_FLAGS)"
+
+gmssl_lite: gmssl_lite/libgmssl_lite.a
+
+gmssl_lite/libgmssl_lite.a: gmssl_lite/Makefile gmssl_lite/src/*.c gmssl_lite/include/gmssl/*.h
+	cd gmssl_lite && $(MAKE) CC="$(CC)" AR="$(AR)" CFLAGS="$(ARCH_FLAGS) -O2 -std=gnu99"
 
 ifeq ($(WIN),1)
 unzip101e/unzip.o: zlib unzip101e/.unpacked
@@ -324,4 +329,5 @@ clean:
 	$(MAKE) -C jbig2dec clean
 	$(MAKE) -C poppler_ccitt clean
 	$(MAKE) -C poppler_decrypt clean
+	$(MAKE) -C gmssl_lite clean
 	$(MAKE) -C snappy clean

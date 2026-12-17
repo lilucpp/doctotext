@@ -1,0 +1,15 @@
+gmssl_lite
+==========
+
+Lightweight standalone Chinese National Cryptography (SM3 & SM4) subset
+extracted from upstream guanzhi/GmSSL (https://github.com/guanzhi/GmSSL):
+
+- SM3 hash (GB/T 32905-2016)
+- HMAC-SM3, SM3-KDF, PBKDF2-HMAC-SM3
+- SM4 block cipher (GB/T 32907-2016): ECB, CBC (with PKCS#7 padding), CTR, CFB, OFB, GCM
+
+No external third-party dependencies (standard C library only).
+Built as static library libgmssl_lite.a.
+
+License: Apache License Version 2.0 (see LICENSE).
+Copyright 2014-2026 The GmSSL Project.

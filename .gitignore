@@ -30,6 +30,7 @@ tests/ofd_uof_test.exe
 3rdparty/poppler_ccitt/*.a
 3rdparty/poppler_decrypt/*.a
 3rdparty/snappy/*.a
+3rdparty/gmssl_lite/*.a
 tests/log.txt
 3rdparty/htmlcxx/
 3rdparty/libcharsetdetect/
