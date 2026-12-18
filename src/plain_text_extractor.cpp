@@ -1143,7 +1143,8 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 	         ext == "bmp" || ext == "dib" || ext == "tiff" || ext == "tif" ||
 	         ext == "jfif" || ext == "pnm" || ext == "ppm" || ext == "pgm" ||
 	         ext == "pbm" || ext == "gif" || ext == "fit" || ext == "fits" ||
-	         ext == "pix")
+	         ext == "pix" || ext == "jp2" || ext == "j2k" || ext == "jpx" ||
+	         ext == "jpc")
 		parser_type = PARSER_IMAGE;
 	else if (ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" ||
 	         ext == "7z" || ext == "rar" || ext == "bz2" || ext == "tbz2" ||
@@ -1221,6 +1222,13 @@ static bool isImageBytes(const char* buffer, size_t size)
 		return true;
 	// FITS: fixed 80-char ASCII header starting with "SIMPLE  ="
 	if (size >= 9 && std::memcmp(b, "SIMPLE  =", 9) == 0)
+		return true;
+	// JPEG 2000 JP2 box container (00 00 00 0C 6A 50 20 20 0D 0A 87 0A) & raw J2K codestream (FF 4F FF 51)
+	if (size >= 12 && b[0] == 0x00 && b[1] == 0x00 && b[2] == 0x00 && b[3] == 0x0C &&
+	    b[4] == 0x6A && b[5] == 0x50 && b[6] == 0x20 && b[7] == 0x20 &&
+	    b[8] == 0x0D && b[9] == 0x0A && b[10] == 0x87 && b[11] == 0x0A)
+		return true;
+	if (size >= 4 && b[0] == 0xFF && b[1] == 0x4F && b[2] == 0xFF && b[3] == 0x51)
 		return true;
 	return false;
 }

@@ -469,6 +469,8 @@ void TestRealPPOCRv6AndCApiIntegration() {
             {"tests/testPDF_edge_inline_a85_dct.pdf", "INLINE BI ID", nullptr},
             {"tests/testPDF_edge_inline_raw_and_flate.pdf", "RAW EI COLLIDE", "FLATE INLINE"},
             {"tests/testPDF_edge_annot_and_header_scan.pdf", "HEADER SCAN KEEP", "STAMP AP SEAL"},
+            {"tests/testPDF_edge_flate_jpx.pdf", "FLATE JPX", nullptr},
+            {"tests/testPDF_edge_jpx_direct.pdf", "JPX J2K DIRECT", nullptr},
         };
         for (const auto& tc : cases) {
             auto* params = doctotext_create_extractor_params();
@@ -498,6 +500,29 @@ void TestRealPPOCRv6AndCApiIntegration() {
             doctotext_free_extractor_params(params);
         }
 
+        // Verify standalone .jp2/.j2k/.jpx/.jpc extension & magic detection + JP2/J2K dimension probing
+        for (const char* jext : {"image.jp2", "image.j2k", "image.jpx", "image.jpc"}) {
+            doctotext_parser_type jt = DOCTOTEXT_PARSER_AUTO;
+            EXPECT_EQ(doctotext_parser_type_by_file_extension(jext, &jt), 1);
+            EXPECT_EQ(jt, DOCTOTEXT_PARSER_IMAGE);
+        }
+        const uint8_t j2k_hdr[24] = {
+            0xFF, 0x4F, 0xFF, 0x51, 0x00, 0x2F, 0x00, 0x00,
+            0x00, 0x00, 0x02, 0x08, // Xsiz = 520
+            0x00, 0x00, 0x00, 0xA0, // Ysiz = 160
+            0x00, 0x00, 0x00, 0x00, // XOsiz = 0
+            0x00, 0x00, 0x00, 0x00  // YOsiz = 0
+        };
+        const auto j2k_dim = ImageFilter::ProbeBufferDimensions(j2k_hdr, sizeof(j2k_hdr));
+        EXPECT_TRUE(j2k_dim.valid);
+        EXPECT_EQ(j2k_dim.width, 520);
+        EXPECT_EQ(j2k_dim.height, 160);
+        doctotext_parser_type j2k_buf_t = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_content_from_buffer(
+                      reinterpret_cast<const char*>(j2k_hdr), sizeof(j2k_hdr), &j2k_buf_t),
+                  1);
+        EXPECT_EQ(j2k_buf_t, DOCTOTEXT_PARSER_IMAGE);
+
         // Verify chained [/FlateDecode /JPXDecode] delivers raw .jp2 payload via C API callback
         struct JpxCtx {
             int hits = 0;
@@ -523,6 +548,15 @@ void TestRealPPOCRv6AndCApiIntegration() {
         const uint8_t jp2_sig[12] = {0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A};
         EXPECT_TRUE(jpx_ctx.bytes.size() >= sizeof(jp2_sig) &&
                     std::memcmp(jpx_ctx.bytes.data(), jp2_sig, sizeof(jp2_sig)) == 0);
+        const auto jp2_dim = ImageFilter::ProbeBufferDimensions(jpx_ctx.bytes.data(), jpx_ctx.bytes.size());
+        EXPECT_TRUE(jp2_dim.valid);
+        EXPECT_EQ(jp2_dim.width, 520);
+        EXPECT_EQ(jp2_dim.height, 160);
+        doctotext_parser_type jp2_buf_t = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_content_from_buffer(
+                      reinterpret_cast<const char*>(jpx_ctx.bytes.data()), jpx_ctx.bytes.size(), &jp2_buf_t),
+                  1);
+        EXPECT_EQ(jp2_buf_t, DOCTOTEXT_PARSER_IMAGE);
         if (data) {
             const char* txt = doctotext_extracted_data_get_text(data);
             EXPECT_TRUE(txt != nullptr && std::string(txt).find("[JP2_OK]") != std::string::npos);

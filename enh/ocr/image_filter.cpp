@@ -349,6 +349,11 @@ bool ImageFilter::TryParseAliasPixHeader(const uint8_t* buf, size_t size, int* o
     return true;
 }
 
+static uint32_t ReadU32Be(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24U) | (static_cast<uint32_t>(p[1]) << 16U) |
+           (static_cast<uint32_t>(p[2]) << 8U) | static_cast<uint32_t>(p[3]);
+}
+
 ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t bytes) {
     ImageDimension dim;
     if (!buf || bytes < 10) {
@@ -401,6 +406,59 @@ ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t byt
         dim.height = fits_info.height;
         dim.valid = (dim.width > 0 && dim.height > 0);
         return dim;
+    }
+
+    // JPEG 2000 JP2 container: locate "jp2h" -> "ihdr" box (height@+0..3, width@+4..7 BE)
+    if (bytes >= 32 && buf[0] == 0x00 && buf[1] == 0x00 && buf[2] == 0x00 && buf[3] == 0x0C &&
+        buf[4] == 'j' && buf[5] == 'P' && buf[6] == ' ' && buf[7] == ' ' &&
+        buf[8] == 0x0D && buf[9] == 0x0A && buf[10] == 0x87 && buf[11] == 0x0A) {
+        size_t pos = 0;
+        const size_t limit = (std::min<size_t>)(bytes, 4096);
+        for (int box_idx = 0; box_idx < 32 && pos + 8 <= limit; ++box_idx) {
+            const uint32_t lbox = ReadU32Be(buf + pos);
+            const uint8_t* tbox = buf + pos + 4;
+            if (lbox < 8) break;
+            if (tbox[0] == 'j' && tbox[1] == 'p' && tbox[2] == '2' && tbox[3] == 'h') {
+                size_t sub = pos + 8;
+                const size_t jp2h_end = (lbox <= limit - pos) ? (pos + lbox) : limit;
+                while (sub + 8 <= jp2h_end) {
+                    const uint32_t slen = ReadU32Be(buf + sub);
+                    const uint8_t* stype = buf + sub + 4;
+                    if (slen < 8) break;
+                    if (stype[0] == 'i' && stype[1] == 'h' && stype[2] == 'd' && stype[3] == 'r') {
+                        if (sub + 16 <= jp2h_end) {
+                            const uint32_t h_u = ReadU32Be(buf + sub + 8);
+                            const uint32_t w_u = ReadU32Be(buf + sub + 12);
+                            dim.width = (w_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(w_u) : 0;
+                            dim.height = (h_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(h_u) : 0;
+                            dim.valid = (dim.width > 0 && dim.height > 0);
+                        }
+                        return dim;
+                    }
+                    if (slen > jp2h_end - sub) break;
+                    sub += slen;
+                }
+                break;
+            }
+            if (lbox > limit - pos) break;
+            pos += lbox;
+        }
+    }
+
+    // JPEG 2000 raw J2K codestream: SOC (FF 4F) + SIZ (FF 51)
+    if (bytes >= 24 && buf[0] == 0xFF && buf[1] == 0x4F && buf[2] == 0xFF && buf[3] == 0x51) {
+        const uint32_t xsiz = ReadU32Be(buf + 8);
+        const uint32_t ysiz = ReadU32Be(buf + 12);
+        const uint32_t xosiz = ReadU32Be(buf + 16);
+        const uint32_t yosiz = ReadU32Be(buf + 20);
+        if (xsiz > xosiz && ysiz > yosiz) {
+            const uint32_t w_u = xsiz - xosiz;
+            const uint32_t h_u = ysiz - yosiz;
+            dim.width = (w_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(w_u) : 0;
+            dim.height = (h_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(h_u) : 0;
+            dim.valid = (dim.width > 0 && dim.height > 0);
+            return dim;
+        }
     }
 
     // GIF: GIF87a / GIF89a

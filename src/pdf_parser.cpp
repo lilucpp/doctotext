@@ -2662,7 +2662,8 @@ struct PDFParser::Implementation
 											if (c0 && ((*c0)() == "CalRGB" || (*c0)() == "Lab")) comp = 3;
 										}
 									}
-									if (w > 0 && h > 0 && bpc > 0)
+									if (w > 0 && h > 0 && bpc > 0 &&
+									    w <= 32768 && h <= 32768 && bpc <= 16)
 									{
 										uint64_t expected = (((uint64_t)w * (uint64_t)comp * (uint64_t)bpc + 7ULL) / 8ULL) * (uint64_t)h;
 										if (expected > 0 && expected + 2 <= rem)
@@ -2697,7 +2698,8 @@ struct PDFParser::Implementation
 										fallback_pos = k;
 
 									bool verified = true;
-									if (first_filter == "DCTDecode" && !out_dict["Filter"]->isArray())
+									PDFArray* filter_arr = out_dict["Filter"] ? out_dict["Filter"]->getArray() : NULL;
+									if (first_filter == "DCTDecode" && (!filter_arr || filter_arr->Size() <= 1))
 									{
 										verified = verifyJpegCandidateEndsCleanly(ustart, data_len);
 									}
@@ -10218,12 +10220,35 @@ struct PDFParser::Implementation
 						PDFReader::PDFDictionary* ap_res = ap_stream->m_dictionary
 							? ap_stream->m_dictionary->getObjAsDictionary("Resources")
 							: NULL;
+						PDFContent::FontsByNames scoped_ap_fonts;
+						if (fonts_for_page)
+							scoped_ap_fonts = *fonts_for_page;
+						if (ap_res && ap_res != page_resources)
+						{
+							std::map<PDFReader::PDFDictionary*, PDFContent::FontsByNames>::const_iterator fit =
+								m_pdf_content.m_form_fonts_by_resources.find(ap_res);
+							if (fit == m_pdf_content.m_form_fonts_by_resources.end())
+							{
+								PDFContent::FontsByNames& ap_cache = m_pdf_content.m_form_fonts_by_resources[ap_res];
+								if (PDFReader::PDFDictionary* ap_font_dict = ap_res->getObjAsDictionary("Font"))
+									loadFontsFromDictionary(ap_font_dict, &ap_cache);
+								std::set<PDFReader::PDFDictionary*> visited_ap_res;
+								scanXObjectsForFonts(ap_res, visited_ap_res);
+								fit = m_pdf_content.m_form_fonts_by_resources.find(ap_res);
+							}
+							if (fit != m_pdf_content.m_form_fonts_by_resources.end())
+							{
+								for (PDFContent::FontsByNames::const_iterator jt = fit->second.begin();
+								     jt != fit->second.end(); ++jt)
+								{
+									scoped_ap_fonts[jt->first] = jt->second;
+								}
+							}
+						}
 						if (!ap_res)
 							ap_res = page_resources;
 						std::set<std::string> ap_processed_images;
-						PDFContent::FontsByNames empty_fonts;
-						PDFContent::FontsByNames* ap_fonts = fonts_for_page ? fonts_for_page : &empty_fonts;
-						parseSingleContentStream(ap_stream, ap_fonts, ap_page_text, ap_res, page_index, ap_processed_images, 0);
+						parseSingleContentStream(ap_stream, &scoped_ap_fonts, ap_page_text, ap_res, page_index, ap_processed_images, 0);
 						std::string ap_extracted;
 						ap_page_text.getText(ap_extracted);
 						if (!ap_extracted.empty())
