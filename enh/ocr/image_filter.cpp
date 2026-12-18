@@ -2,9 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <locale>
+#include <sstream>
 #include <opencv2/imgproc.hpp>
 
 namespace doctotext_enh {
@@ -46,7 +50,22 @@ FilterDecision ImageFilter::PrecheckBuffer(const std::string& image_name, const 
     if (dim.valid) {
         return CheckDimensions(dim.width, dim.height);
     }
+    if (IsPixExtension(image_name)) {
+        int pw = 0;
+        int ph = 0;
+        if (TryParseAliasPixHeader(buf, bytes, &pw, &ph)) {
+            return CheckDimensions(pw, ph);
+        }
+    }
     return FilterDecision::kPass;
+}
+
+bool ImageFilter::IsPixExtension(const std::string& image_name) {
+    if (image_name.size() < 4) return false;
+    std::string tail = image_name.substr(image_name.size() - 4);
+    std::transform(tail.begin(), tail.end(), tail.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return tail == ".pix";
 }
 
 bool ImageFilter::IsCacheOrThumbnailPath(const std::string& image_name) {
@@ -221,6 +240,115 @@ bool ImageFilter::TryParseHeaderlessDib(const uint8_t* buf, size_t size, int* ou
     return true;
 }
 
+bool ImageFilter::TryParseFitsHeader(const uint8_t* buf, size_t size, FitsHeaderInfo* out_info) {
+    if (!buf || size < 2880) return false;
+    if (std::memcmp(buf, "SIMPLE  =", 9) != 0) return false;
+
+    auto trim_ascii = [](const std::string& s) -> std::string {
+        const size_t a = s.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos) return "";
+        const size_t b = s.find_last_not_of(" \t\r\n");
+        return s.substr(a, b - a + 1);
+    };
+    auto parse_int = [](const std::string& s, int& out) -> bool {
+        if (s.empty()) return false;
+        int v = 0;
+        const char* begin = s.data();
+        const char* end = begin + s.size();
+        const auto res = std::from_chars(begin, end, v);
+        if (res.ec != std::errc() || res.ptr != end) return false;
+        out = v;
+        return true;
+    };
+    auto parse_double = [](const std::string& s, double& out) -> bool {
+        if (s.empty()) return false;
+        std::istringstream iss(s);
+        iss.imbue(std::locale::classic());
+        double v = 0.0;
+        if (!(iss >> v)) return false;
+        char extra = '\0';
+        if (iss >> extra) return false;
+        out = std::isfinite(v) ? v : 0.0;
+        return std::isfinite(v);
+    };
+
+    FitsHeaderInfo info;
+    bool simple_true = false;
+    bool found_end = false;
+    constexpr size_t kBlock = 2880;
+    const size_t max_blocks = (std::min<size_t>)(size / kBlock, 256);
+
+    for (size_t blk = 0; blk < max_blocks && !found_end; ++blk) {
+        const size_t base = blk * kBlock;
+        for (size_t card_idx = 0; card_idx < 36; ++card_idx) {
+            std::string card(reinterpret_cast<const char*>(buf + base + card_idx * 80), 80);
+            const std::string key = trim_ascii(card.substr(0, 8));
+            if (key == "END") {
+                info.data_offset = (blk + 1) * kBlock;
+                found_end = true;
+                break;
+            }
+            if (card.size() < 10 || card[8] != '=' || card[9] != ' ') continue;
+            std::string val = card.substr(10);
+            if (!val.empty()) {
+                const size_t q0 = val.find('\'');
+                const size_t slash = val.find('/');
+                if (slash != std::string::npos && (q0 == std::string::npos || slash < q0)) {
+                    val.resize(slash);
+                }
+            }
+            val = trim_ascii(val);
+            if (key == "SIMPLE") simple_true = (!val.empty() && val[0] == 'T');
+            else if (key == "BITPIX") {
+                if (!parse_int(val, info.bitpix)) return false;
+            } else if (key == "NAXIS") {
+                if (!parse_int(val, info.naxis)) return false;
+            } else if (key == "NAXIS1") {
+                if (!parse_int(val, info.width)) return false;
+            } else if (key == "NAXIS2") {
+                if (!parse_int(val, info.height)) return false;
+            } else if (key == "NAXIS3") {
+                if (!parse_int(val, info.channels)) return false;
+            } else if (key == "BSCALE") {
+                if (!parse_double(val, info.bscale)) return false;
+            } else if (key == "BZERO") {
+                if (!parse_double(val, info.bzero)) return false;
+            }
+        }
+    }
+
+    if (!found_end || !simple_true) return false;
+    if (info.naxis < 2 || info.naxis > 3 || info.width <= 0 || info.height <= 0 ||
+        info.width > 32768 || info.height > 32768) {
+        return false;
+    }
+    if (info.naxis == 2) info.channels = 1;
+    if (info.channels != 1 && info.channels != 3) return false;
+    if (info.bitpix != 8 && info.bitpix != 16 && info.bitpix != 32 && info.bitpix != -32 && info.bitpix != -64) {
+        return false;
+    }
+    if (out_info) *out_info = info;
+    return true;
+}
+
+bool ImageFilter::TryParseAliasPixHeader(const uint8_t* buf, size_t size, int* out_width, int* out_height,
+                                          int* out_bpp) {
+    if (!buf || size < 10) return false;
+    const auto read_u16_be = [](const uint8_t* p) -> uint16_t {
+        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8U) | static_cast<uint16_t>(p[1]));
+    };
+    const int width = static_cast<int>(read_u16_be(buf + 0));
+    const int height = static_cast<int>(read_u16_be(buf + 2));
+    const int bpp = static_cast<int>(read_u16_be(buf + 8));
+    if (width <= 0 || height <= 0 || (bpp != 24 && bpp != 8)) return false;
+    const uint64_t total_pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (total_pixels > 64ULL * 1024ULL * 1024ULL) return false;
+    if (out_width) *out_width = width;
+    if (out_height) *out_height = height;
+    if (out_bpp) *out_bpp = bpp;
+    return true;
+}
+
 ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t bytes) {
     ImageDimension dim;
     if (!buf || bytes < 10) {
@@ -262,6 +390,15 @@ ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t byt
 
     // Headerless DIB (BITMAPINFOHEADER / V2 / V3 / V4 / V5)
     if (TryParseHeaderlessDib(buf, bytes, &dim.width, &dim.height)) {
+        dim.valid = (dim.width > 0 && dim.height > 0);
+        return dim;
+    }
+
+    // FITS ("SIMPLE  =")
+    FitsHeaderInfo fits_info;
+    if (TryParseFitsHeader(buf, bytes, &fits_info)) {
+        dim.width = fits_info.width;
+        dim.height = fits_info.height;
         dim.valid = (dim.width > 0 && dim.height > 0);
         return dim;
     }

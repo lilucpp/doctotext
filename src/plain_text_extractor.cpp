@@ -1142,7 +1142,8 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 	else if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" ||
 	         ext == "bmp" || ext == "dib" || ext == "tiff" || ext == "tif" ||
 	         ext == "jfif" || ext == "pnm" || ext == "ppm" || ext == "pgm" ||
-	         ext == "pbm" || ext == "gif")
+	         ext == "pbm" || ext == "gif" || ext == "fit" || ext == "fits" ||
+	         ext == "pix")
 		parser_type = PARSER_IMAGE;
 	else if (ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" ||
 	         ext == "7z" || ext == "rar" || ext == "bz2" || ext == "tbz2" ||
@@ -1217,6 +1218,9 @@ static bool isImageBytes(const char* buffer, size_t size)
 		return true;
 	// Headerless DIB (BITMAPINFOHEADER / V4 / V5)
 	if (isHeaderlessDibBytes(b, size))
+		return true;
+	// FITS: fixed 80-char ASCII header starting with "SIMPLE  ="
+	if (size >= 9 && std::memcmp(b, "SIMPLE  =", 9) == 0)
 		return true;
 	return false;
 }

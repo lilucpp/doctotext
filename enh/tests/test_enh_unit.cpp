@@ -89,6 +89,24 @@ void TestImageFilterHeaders() {
     EXPECT_EQ(dim.width, 320);
     EXPECT_EQ(dim.height, 240);
 
+    // 2c. FITS 640x480
+    {
+        std::vector<uint8_t> fits(2880, ' ');
+        auto set_card = [&](size_t idx, const std::string& text) {
+            std::memcpy(fits.data() + idx * 80, text.data(), std::min<size_t>(80, text.size()));
+        };
+        set_card(0, "SIMPLE  =                    T");
+        set_card(1, "BITPIX  =                    8");
+        set_card(2, "NAXIS   =                    2");
+        set_card(3, "NAXIS1  =                  640");
+        set_card(4, "NAXIS2  =                  480");
+        set_card(5, "END");
+        dim = ImageFilter::ProbeBufferDimensions(fits.data(), fits.size());
+        EXPECT_TRUE(dim.valid);
+        EXPECT_EQ(dim.width, 640);
+        EXPECT_EQ(dim.height, 480);
+    }
+
     // 3. GIF89a 64x48
     std::vector<uint8_t> gif = {'G', 'I', 'F', '8', '9', 'a', 64, 0, 48, 0};
     dim = ImageFilter::ProbeBufferDimensions(gif.data(), gif.size());
@@ -298,6 +316,83 @@ void TestRealPPOCRv6AndCApiIntegration() {
         const OcrResult dib_res = engine->Recognize({dib_bytes.data(), dib_bytes.size(), "sample_new.dib", false});
         EXPECT_TRUE(dib_res.success);
         EXPECT_TRUE(dib_res.full_text.find("BMP Sample") != std::string::npos);
+    }
+
+    // 1a2. Synthetic FITS (BITPIX=8, NAXIS=3, flipped bottom-up) & Alias PIX (24bpp RLE)
+    {
+        doctotext_parser_type fit_ext = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_extension("image.fit", &fit_ext), 1);
+        EXPECT_EQ(fit_ext, DOCTOTEXT_PARSER_IMAGE);
+        doctotext_parser_type fits_ext = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_extension("image.fits", &fits_ext), 1);
+        EXPECT_EQ(fits_ext, DOCTOTEXT_PARSER_IMAGE);
+        doctotext_parser_type pix_ext = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_extension("image.pix", &pix_ext), 1);
+        EXPECT_EQ(pix_ext, DOCTOTEXT_PARSER_IMAGE);
+
+        cv::Mat canvas(160, 480, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(canvas, "FITS PIX TEST 2026", cv::Point(30, 100), cv::FONT_HERSHEY_SIMPLEX, 1.1,
+                    cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
+
+        // Encode bottom-up planar RGB FITS
+        cv::Mat flipped;
+        cv::flip(canvas, flipped, 0);
+        const size_t plane_sz = static_cast<size_t>(flipped.rows) * static_cast<size_t>(flipped.cols);
+        std::vector<uint8_t> fits_bytes(2880 + plane_sz * 3, ' ');
+        auto set_card = [&](size_t idx, const std::string& text) {
+            std::memcpy(fits_bytes.data() + idx * 80, text.data(), std::min<size_t>(80, text.size()));
+        };
+        set_card(0, "SIMPLE  =                    T");
+        set_card(1, "BITPIX  =                    8");
+        set_card(2, "NAXIS   =                    3");
+        set_card(3, "NAXIS1  =                  480");
+        set_card(4, "NAXIS2  =                  160");
+        set_card(5, "NAXIS3  =                    3");
+        set_card(6, "END");
+        std::vector<cv::Mat> ch;
+        cv::split(flipped, ch); // B, G, R
+        std::memcpy(fits_bytes.data() + 2880 + 0 * plane_sz, ch[2].data, plane_sz);
+        std::memcpy(fits_bytes.data() + 2880 + 1 * plane_sz, ch[1].data, plane_sz);
+        std::memcpy(fits_bytes.data() + 2880 + 2 * plane_sz, ch[0].data, plane_sz);
+
+        doctotext_parser_type fit_buf_type = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_content_from_buffer(
+                      reinterpret_cast<const char*>(fits_bytes.data()), fits_bytes.size(), &fit_buf_type),
+                  1);
+        EXPECT_EQ(fit_buf_type, DOCTOTEXT_PARSER_IMAGE);
+
+        const OcrResult fits_res = engine->Recognize({fits_bytes.data(), fits_bytes.size(), "sample.fit", false});
+        EXPECT_TRUE(fits_res.success);
+        EXPECT_TRUE(fits_res.full_text.find("FITS") != std::string::npos);
+
+        // Encode Alias PIX (24bpp RLE, BGR)
+        std::vector<uint8_t> pix_bytes;
+        auto push_u16_be = [&](uint16_t v) {
+            pix_bytes.push_back(static_cast<uint8_t>((v >> 8U) & 0xFFU));
+            pix_bytes.push_back(static_cast<uint8_t>(v & 0xFFU));
+        };
+        push_u16_be(static_cast<uint16_t>(canvas.cols));
+        push_u16_be(static_cast<uint16_t>(canvas.rows));
+        push_u16_be(0);
+        push_u16_be(0);
+        push_u16_be(24);
+        const cv::Vec3b* px = canvas.ptr<cv::Vec3b>(0);
+        const size_t total = static_cast<size_t>(canvas.rows) * static_cast<size_t>(canvas.cols);
+        size_t i = 0;
+        while (i < total) {
+            uint8_t run = 1;
+            while (run < 255 && i + run < total && px[i + run] == px[i]) {
+                ++run;
+            }
+            pix_bytes.push_back(run);
+            pix_bytes.push_back(px[i][0]);
+            pix_bytes.push_back(px[i][1]);
+            pix_bytes.push_back(px[i][2]);
+            i += run;
+        }
+        const OcrResult pix_res = engine->Recognize({pix_bytes.data(), pix_bytes.size(), "sample.pix", false});
+        EXPECT_TRUE(pix_res.success);
+        EXPECT_TRUE(pix_res.full_text.find("PIX") != std::string::npos);
     }
 
     // 1b. Multi-page TIFF (cv::imdecodemulti + AppendRecognizedResult)

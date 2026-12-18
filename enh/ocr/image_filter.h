@@ -26,6 +26,17 @@ struct ImageDimension {
     bool valid = false;
 };
 
+struct FitsHeaderInfo {
+    int bitpix = 0;
+    int naxis = 0;
+    int width = 0;
+    int height = 0;
+    int channels = 1;
+    double bscale = 1.0;
+    double bzero = 0.0;
+    size_t data_offset = 0;
+};
+
 struct FilterOptions {
     int min_side = 32;
     float max_aspect_ratio = 20.0f;
@@ -91,6 +102,22 @@ public:
      */
     static bool TryParseHeaderlessDib(const uint8_t* buf, size_t size, int* out_width = nullptr,
                                       int* out_height = nullptr, uint64_t* out_data_offset = nullptr);
+
+    /**
+     * @brief Validates a FITS ASCII header ("SIMPLE  =" + 2880-byte card blocks) and returns image geometry.
+     */
+    static bool TryParseFitsHeader(const uint8_t* buf, size_t size, FitsHeaderInfo* out_info = nullptr);
+
+    /**
+     * @brief Validates an Alias PIX 10-byte big-endian header and returns geometry & bits-per-pixel.
+     */
+    static bool TryParseAliasPixHeader(const uint8_t* buf, size_t size, int* out_width = nullptr,
+                                       int* out_height = nullptr, int* out_bpp = nullptr);
+
+    /**
+     * @brief Returns true when the filename ends with ".pix" (case-insensitive).
+     */
+    static bool IsPixExtension(const std::string& image_name);
 
     /**
      * @brief Checks if the internal archive path matches thumbnail/emoji/avatar patterns.

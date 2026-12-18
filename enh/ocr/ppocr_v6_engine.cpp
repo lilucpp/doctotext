@@ -46,6 +46,144 @@ bool IsGifHeader(const uint8_t* buf, size_t size) {
            buf[3] == '8' && (buf[4] == '7' || buf[4] == '9') && buf[5] == 'a';
 }
 
+bool IsFitsHeader(const uint8_t* buf, size_t size) {
+    return buf && size >= 9 && std::memcmp(buf, "SIMPLE  =", 9) == 0;
+}
+
+cv::Mat DecodeFitsFromMemory(const uint8_t* buf, size_t size) {
+    FitsHeaderInfo info;
+    if (!ImageFilter::TryParseFitsHeader(buf, size, &info)) {
+        return cv::Mat();
+    }
+    const uint64_t plane_pixels = static_cast<uint64_t>(info.width) * static_cast<uint64_t>(info.height);
+    if (plane_pixels > 64ULL * 1024ULL * 1024ULL) {
+        return cv::Mat();
+    }
+    const size_t elem_bytes = static_cast<size_t>(std::abs(info.bitpix) / 8);
+    const uint64_t needed_bytes = plane_pixels * static_cast<uint64_t>(info.channels) * static_cast<uint64_t>(elem_bytes);
+    if (info.data_offset > size || needed_bytes > size - info.data_offset) {
+        return cv::Mat();
+    }
+
+    const auto read_u16_be = [](const uint8_t* p) -> uint16_t {
+        return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8U) | static_cast<uint16_t>(p[1]));
+    };
+    const auto read_u32_be = [](const uint8_t* p) -> uint32_t {
+        return (static_cast<uint32_t>(p[0]) << 24U) | (static_cast<uint32_t>(p[1]) << 16U) |
+               (static_cast<uint32_t>(p[2]) << 8U) | static_cast<uint32_t>(p[3]);
+    };
+    const auto read_u64_be = [&](const uint8_t* p) -> uint64_t {
+        return (static_cast<uint64_t>(read_u32_be(p)) << 32U) | static_cast<uint64_t>(read_u32_be(p + 4));
+    };
+
+    const uint8_t* data = buf + info.data_offset;
+    std::vector<cv::Mat> bgr_planes(static_cast<size_t>(info.channels));
+    if (info.bitpix == 8 && info.bscale == 1.0 && info.bzero == 0.0) {
+        for (int c = 0; c < info.channels; ++c) {
+            cv::Mat plane(info.height, info.width, CV_8U);
+            if (!plane.isContinuous()) return cv::Mat();
+            const uint8_t* src = data + static_cast<size_t>(c) * plane_pixels;
+            std::memcpy(plane.data, src, static_cast<size_t>(plane_pixels));
+            const int dst_idx = (info.channels == 3) ? (2 - c) : 0;
+            bgr_planes[static_cast<size_t>(dst_idx)] = std::move(plane);
+        }
+    } else {
+        for (int c = 0; c < info.channels; ++c) {
+            cv::Mat fplane(info.height, info.width, CV_64F);
+            if (!fplane.isContinuous()) return cv::Mat();
+            const uint8_t* src = data + static_cast<size_t>(c) * plane_pixels * elem_bytes;
+            double* dst = reinterpret_cast<double*>(fplane.data);
+            for (uint64_t i = 0; i < plane_pixels; ++i) {
+                const uint8_t* p = src + i * elem_bytes;
+                double raw_v = 0.0;
+                if (info.bitpix == 8) {
+                    raw_v = static_cast<double>(p[0]);
+                } else if (info.bitpix == 16) {
+                    raw_v = static_cast<double>(static_cast<int16_t>(read_u16_be(p)));
+                } else if (info.bitpix == 32) {
+                    raw_v = static_cast<double>(static_cast<int32_t>(read_u32_be(p)));
+                } else if (info.bitpix == -32) {
+                    const uint32_t bits = read_u32_be(p);
+                    float fv = 0.0f;
+                    std::memcpy(&fv, &bits, sizeof(fv));
+                    raw_v = std::isfinite(fv) ? static_cast<double>(fv) : 0.0;
+                } else {
+                    const uint64_t bits = read_u64_be(p);
+                    double dv = 0.0;
+                    std::memcpy(&dv, &bits, sizeof(dv));
+                    raw_v = std::isfinite(dv) ? dv : 0.0;
+                }
+                const double scaled = raw_v * info.bscale + info.bzero;
+                dst[i] = std::isfinite(scaled) ? scaled : 0.0;
+            }
+            cv::Mat norm_u8;
+            cv::normalize(fplane, norm_u8, 0.0, 255.0, cv::NORM_MINMAX, CV_8U);
+            const int dst_idx = (info.channels == 3) ? (2 - c) : 0;
+            bgr_planes[static_cast<size_t>(dst_idx)] = std::move(norm_u8);
+        }
+    }
+
+    cv::Mat assembled;
+    if (info.channels == 1) {
+        cv::cvtColor(bgr_planes[0], assembled, cv::COLOR_GRAY2BGR);
+    } else {
+        cv::merge(bgr_planes, assembled);
+    }
+    cv::Mat flipped;
+    cv::flip(assembled, flipped, 0);
+    return flipped;
+}
+
+cv::Mat DecodeAliasPixFromMemory(const uint8_t* buf, size_t size) {
+    int width = 0;
+    int height = 0;
+    int bpp = 0;
+    if (!ImageFilter::TryParseAliasPixHeader(buf, size, &width, &height, &bpp)) {
+        return cv::Mat();
+    }
+    const uint64_t total_pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    const size_t px_bytes = (bpp == 24) ? 3U : 1U;
+    cv::Mat img(height, width, (bpp == 24) ? CV_8UC3 : CV_8UC1);
+    if (!img.isContinuous()) {
+        return cv::Mat();
+    }
+    uint8_t* dst = img.data;
+    uint64_t written = 0;
+    size_t pos = 10;
+
+    while (pos < size && written < total_pixels) {
+        const uint8_t run = buf[pos++];
+        if (run == 0 || px_bytes > size - pos || run > total_pixels - written) {
+            return cv::Mat();
+        }
+        if (px_bytes == 3) {
+            const uint8_t b = buf[pos];
+            const uint8_t g = buf[pos + 1];
+            const uint8_t r = buf[pos + 2];
+            for (uint8_t k = 0; k < run; ++k) {
+                const size_t idx = static_cast<size_t>(written + k) * 3U;
+                dst[idx + 0] = b;
+                dst[idx + 1] = g;
+                dst[idx + 2] = r;
+            }
+        } else {
+            std::memset(dst + written, buf[pos], run);
+        }
+        pos += px_bytes;
+        written += run;
+    }
+
+    if (written != total_pixels) {
+        return cv::Mat();
+    }
+    if (bpp == 8) {
+        cv::Mat bgr;
+        cv::cvtColor(img, bgr, cv::COLOR_GRAY2BGR);
+        return bgr;
+    }
+    return img;
+}
+
 bool TryWrapHeaderlessDibAsBmp(const uint8_t* buf, size_t size, std::vector<uint8_t>& out_bmp) {
     if (!buf || size < 40 || size > static_cast<size_t>(INT_MAX) - 14) {
         return false;
@@ -2608,6 +2746,24 @@ OcrResult PPOCRv6Engine::Recognize(const OcrImageInput& input) {
             merged.filtered = true;
         }
         return merged;
+    }
+
+    if (IsFitsHeader(input.encoded_bytes, input.encoded_size)) {
+        const cv::Mat fits_img = DecodeFitsFromMemory(input.encoded_bytes, input.encoded_size);
+        if (fits_img.empty()) {
+            result.error_message = "Failed to decode FITS image buffer";
+            return result;
+        }
+        return RecognizeMat(fits_img, input.is_embedded);
+    }
+
+    if (ImageFilter::IsPixExtension(input.image_name)) {
+        const cv::Mat pix_img = DecodeAliasPixFromMemory(input.encoded_bytes, input.encoded_size);
+        if (pix_img.empty()) {
+            result.error_message = "Failed to decode Alias PIX image buffer";
+            return result;
+        }
+        return RecognizeMat(pix_img, input.is_embedded);
     }
 
     // Decode JPEG with IMREAD_COLOR so OpenCV honors EXIF orientation tags; preserve IMREAD_UNCHANGED
