@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <opencv2/imgproc.hpp>
 
 namespace doctotext_enh {
@@ -170,6 +172,55 @@ FilterDecision ImageFilter::CheckDecodedImage(const cv::Mat& bgr_image) const {
     return FilterDecision::kPass;
 }
 
+bool ImageFilter::TryParseHeaderlessDib(const uint8_t* buf, size_t size, int* out_width, int* out_height,
+                                          uint64_t* out_data_offset) {
+    if (!buf || size < 40) return false;
+    if (buf[0] == 'B' && buf[1] == 'M') return false;
+
+    const auto read_u16 = [](const uint8_t* p) -> uint16_t {
+        return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8U);
+    };
+    const auto read_u32 = [](const uint8_t* p) -> uint32_t {
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8U) |
+               (static_cast<uint32_t>(p[2]) << 16U) | (static_cast<uint32_t>(p[3]) << 24U);
+    };
+    const uint32_t bi_size = read_u32(buf);
+    if (bi_size != 40 && bi_size != 52 && bi_size != 56 && bi_size != 108 && bi_size != 124) {
+        return false;
+    }
+    const int32_t width = static_cast<int32_t>(read_u32(buf + 4));
+    const int32_t raw_h = static_cast<int32_t>(read_u32(buf + 8));
+    if (width <= 0 || width > 65536 || raw_h == 0 || raw_h == INT32_MIN || std::abs(raw_h) > 65536) {
+        return false;
+    }
+    const uint16_t planes = read_u16(buf + 12);
+    const uint16_t bpp = read_u16(buf + 14);
+    const uint32_t comp = read_u32(buf + 16);
+    const uint32_t clr_used = read_u32(buf + 32);
+    if (planes != 1 || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32)) {
+        return false;
+    }
+    if (comp != 0 && comp != 1 && comp != 2 && comp != 3 && comp != 6) {
+        return false;
+    }
+    if ((bpp <= 8 && clr_used > (1U << bpp)) || (bpp > 8 && clr_used > 256U)) {
+        return false;
+    }
+
+    uint64_t mask_bytes = 0;
+    if (bi_size == 40 && (bpp == 16 || bpp == 32)) {
+        if (comp == 3) mask_bytes = 12;
+        else if (comp == 6) mask_bytes = 16;
+    }
+    const uint64_t palette_entries = (bpp <= 8) ? (clr_used > 0 ? clr_used : (1ULL << bpp)) : clr_used;
+    const uint64_t off_bits_u64 = 14ULL + bi_size + mask_bytes + palette_entries * 4ULL;
+
+    if (out_width) *out_width = static_cast<int>(width);
+    if (out_height) *out_height = std::abs(raw_h);
+    if (out_data_offset) *out_data_offset = off_bits_u64;
+    return true;
+}
+
 ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t bytes) {
     ImageDimension dim;
     if (!buf || bytes < 10) {
@@ -205,6 +256,12 @@ ImageDimension ImageFilter::ProbeBufferDimensions(const uint8_t* buf, size_t byt
         dim.width = (w_u <= static_cast<uint32_t>(INT32_MAX)) ? static_cast<int>(w_u) : 0;
         const int32_t raw_h = static_cast<int32_t>(h_raw_u);
         dim.height = (raw_h == INT32_MIN) ? 0 : std::abs(raw_h);
+        dim.valid = (dim.width > 0 && dim.height > 0);
+        return dim;
+    }
+
+    // Headerless DIB (BITMAPINFOHEADER / V2 / V3 / V4 / V5)
+    if (TryParseHeaderlessDib(buf, bytes, &dim.width, &dim.height)) {
         dim.valid = (dim.width > 0 && dim.height > 0);
         return dim;
     }

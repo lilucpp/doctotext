@@ -35,6 +35,8 @@
 #include "plain_text_extractor.h"
 
 #include <algorithm>
+#include <climits>
+#include <cstdlib>
 #include <cstring>
 #include "doc_parser.h"
 #include "embedded_object_extractor.h"
@@ -1138,9 +1140,9 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 	         ext == "uott" || ext == "uost" || ext == "uopt")
 		parser_type = PARSER_UOF;
 	else if (ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" ||
-	         ext == "bmp" || ext == "tiff" || ext == "tif" || ext == "jfif" ||
-	         ext == "pnm" || ext == "ppm" || ext == "pgm" || ext == "pbm" ||
-	         ext == "gif")
+	         ext == "bmp" || ext == "dib" || ext == "tiff" || ext == "tif" ||
+	         ext == "jfif" || ext == "pnm" || ext == "ppm" || ext == "pgm" ||
+	         ext == "pbm" || ext == "gif")
 		parser_type = PARSER_IMAGE;
 	else if (ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" ||
 	         ext == "7z" || ext == "rar" || ext == "bz2" || ext == "tbz2" ||
@@ -1152,6 +1154,39 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(const char* file_name)
 {
 	return parserTypeByFileExtension(std::string(file_name));
+}
+
+static bool isHeaderlessDibBytes(const unsigned char* b, size_t size)
+{
+	if (size < 40)
+		return false;
+	const auto read_u16_le = [](const unsigned char* p) -> uint16_t {
+		return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8U);
+	};
+	const auto read_u32_le = [](const unsigned char* p) -> uint32_t {
+		return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8U) |
+		       (static_cast<uint32_t>(p[2]) << 16U) | (static_cast<uint32_t>(p[3]) << 24U);
+	};
+	const uint32_t bi_size = read_u32_le(b);
+	if (bi_size != 40 && bi_size != 52 && bi_size != 56 && bi_size != 108 && bi_size != 124)
+		return false;
+	const int32_t width = static_cast<int32_t>(read_u32_le(b + 4));
+	const int32_t height = static_cast<int32_t>(read_u32_le(b + 8));
+	if (width <= 0 || width > 65536 || height == 0 || height == INT32_MIN || std::abs(height) > 65536)
+		return false;
+	const uint16_t planes = read_u16_le(b + 12);
+	const uint16_t bpp = read_u16_le(b + 14);
+	if (planes != 1 || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32))
+		return false;
+	const uint32_t comp = read_u32_le(b + 16);
+	if (comp != 0 && comp != 1 && comp != 2 && comp != 3 && comp != 6)
+		return false;
+	const uint32_t clr_used = read_u32_le(b + 32);
+	if (bpp <= 8 && clr_used > (1U << bpp))
+		return false;
+	if (bpp > 8 && clr_used > 256U)
+		return false;
+	return true;
 }
 
 static bool isImageBytes(const char* buffer, size_t size)
@@ -1169,16 +1204,19 @@ static bool isImageBytes(const char* buffer, size_t size)
 	// GIF: GIF87a or GIF89a
 	if (size >= 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' && (b[4] == '7' || b[4] == '9') && b[5] == 'a')
 		return true;
-	// BMP: BM
+	// BMP (and BM-wrapped DIB): BM
 	if (b[0] == 'B' && b[1] == 'M')
+		return true;
+	// TIFF: II*\0 or MM\0*
+	if ((b[0] == 'I' && b[1] == 'I' && b[2] == 0x2A && b[3] == 0x00) ||
+	    (b[0] == 'M' && b[1] == 'M' && b[2] == 0x00 && b[3] == 0x2A))
 		return true;
 	// WEBP: RIFF .... WEBP
 	if (size >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' &&
 	    b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P')
 		return true;
-	// TIFF: II*\0 or MM\0*
-	if ((b[0] == 'I' && b[1] == 'I' && b[2] == 0x2A && b[3] == 0x00) ||
-	    (b[0] == 'M' && b[1] == 'M' && b[2] == 0x00 && b[3] == 0x2A))
+	// Headerless DIB (BITMAPINFOHEADER / V4 / V5)
+	if (isHeaderlessDibBytes(b, size))
 		return true;
 	return false;
 }
@@ -1253,7 +1291,7 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 		{
 			probe_fs.read(file_hdr, sizeof(file_hdr));
 			file_hdr_len = static_cast<size_t>(probe_fs.gcount());
-			if (isImageBytes(file_hdr, std::min<size_t>(file_hdr_len, 32)))
+			if (isImageBytes(file_hdr, std::min<size_t>(file_hdr_len, 64)))
 			{
 				parser_type = PlainTextExtractor::PARSER_IMAGE;
 				return true;

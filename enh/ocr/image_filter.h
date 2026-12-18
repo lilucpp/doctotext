@@ -82,9 +82,15 @@ public:
     static cv::Mat NormalizeToBgr(const cv::Mat& src);
 
     /**
-     * @brief Probes width and height from PNG, JPEG, BMP, GIF, or WebP header bytes.
+     * @brief Probes width and height from PNG, JPEG, BMP, DIB, GIF, or WebP header bytes.
      */
     static ImageDimension ProbeBufferDimensions(const uint8_t* buf, size_t bytes);
+
+    /**
+     * @brief Validates a headerless DIB (BITMAPINFOHEADER / V2 / V3 / V4 / V5) and returns geometry & pixel offset.
+     */
+    static bool TryParseHeaderlessDib(const uint8_t* buf, size_t size, int* out_width = nullptr,
+                                      int* out_height = nullptr, uint64_t* out_data_offset = nullptr);
 
     /**
      * @brief Checks if the internal archive path matches thumbnail/emoji/avatar patterns.

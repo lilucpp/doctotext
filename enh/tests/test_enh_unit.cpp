@@ -77,6 +77,18 @@ void TestImageFilterHeaders() {
     EXPECT_EQ(dim.width, 320);
     EXPECT_EQ(dim.height, 240);
 
+    // 2b. Headerless DIB (BITMAPINFOHEADER 40B, 320x240, 32bpp)
+    std::vector<uint8_t> dib(40, 0);
+    dib[0] = 40; // biSize
+    dib[4] = 0x40; dib[5] = 0x01; // width = 320
+    dib[8] = 0xF0; dib[9] = 0x00; // height = 240
+    dib[12] = 1; // planes
+    dib[14] = 32; // bpp
+    dim = ImageFilter::ProbeBufferDimensions(dib.data(), dib.size());
+    EXPECT_TRUE(dim.valid);
+    EXPECT_EQ(dim.width, 320);
+    EXPECT_EQ(dim.height, 240);
+
     // 3. GIF89a 64x48
     std::vector<uint8_t> gif = {'G', 'I', 'F', '8', '9', 'a', 64, 0, 48, 0};
     dim = ImageFilter::ProbeBufferDimensions(gif.data(), gif.size());
@@ -268,6 +280,24 @@ void TestRealPPOCRv6AndCApiIntegration() {
         EXPECT_TRUE(res.success);
         EXPECT_TRUE(!res.full_text.empty());
         EXPECT_TRUE(res.full_text.find(kv.second) != std::string::npos);
+    }
+
+    // 1a. Headerless DIB (strip 14-byte BITMAPFILEHEADER from standalone.bmp) + doctotext DIB probing
+    {
+        const auto bmp_bytes = ReadFileBytes(TestAsset("tests_img/standalone.bmp"));
+        EXPECT_TRUE(bmp_bytes.size() > 54 && bmp_bytes[0] == 'B' && bmp_bytes[1] == 'M');
+        std::vector<uint8_t> dib_bytes(bmp_bytes.begin() + 14, bmp_bytes.end());
+        doctotext_parser_type ext_type = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_extension("sample.dib", &ext_type), 1);
+        EXPECT_EQ(ext_type, DOCTOTEXT_PARSER_IMAGE);
+        doctotext_parser_type buf_type = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_content_from_buffer(
+                      reinterpret_cast<const char*>(dib_bytes.data()), dib_bytes.size(), &buf_type),
+                  1);
+        EXPECT_EQ(buf_type, DOCTOTEXT_PARSER_IMAGE);
+        const OcrResult dib_res = engine->Recognize({dib_bytes.data(), dib_bytes.size(), "sample_new.dib", false});
+        EXPECT_TRUE(dib_res.success);
+        EXPECT_TRUE(dib_res.full_text.find("BMP Sample") != std::string::npos);
     }
 
     // 1b. Multi-page TIFF (cv::imdecodemulti + AppendRecognizedResult)

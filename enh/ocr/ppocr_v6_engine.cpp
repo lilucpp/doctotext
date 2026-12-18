@@ -6,6 +6,7 @@
 #include <climits>
 #include <cmath>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -43,6 +44,38 @@ bool IsGifHeader(const uint8_t* buf, size_t size) {
     if (!buf || size < 6) return false;
     return buf[0] == 'G' && buf[1] == 'I' && buf[2] == 'F' &&
            buf[3] == '8' && (buf[4] == '7' || buf[4] == '9') && buf[5] == 'a';
+}
+
+bool TryWrapHeaderlessDibAsBmp(const uint8_t* buf, size_t size, std::vector<uint8_t>& out_bmp) {
+    if (!buf || size < 40 || size > static_cast<size_t>(INT_MAX) - 14) {
+        return false;
+    }
+    uint64_t off_bits_u64 = 0;
+    if (!ImageFilter::TryParseHeaderlessDib(buf, size, nullptr, nullptr, &off_bits_u64)) {
+        return false;
+    }
+    const uint32_t bi_size = static_cast<uint32_t>(buf[0]) | (static_cast<uint32_t>(buf[1]) << 8U) |
+                             (static_cast<uint32_t>(buf[2]) << 16U) | (static_cast<uint32_t>(buf[3]) << 24U);
+    const uint64_t total_size_u64 = 14ULL + size;
+    if (size < static_cast<size_t>(bi_size) || off_bits_u64 > total_size_u64 ||
+        total_size_u64 > static_cast<uint64_t>(UINT32_MAX)) {
+        return false;
+    }
+
+    out_bmp.resize(static_cast<size_t>(total_size_u64));
+    out_bmp[0] = 'B';
+    out_bmp[1] = 'M';
+    const auto write_u32 = [](uint8_t* p, uint32_t v) {
+        p[0] = static_cast<uint8_t>(v & 0xFFU);
+        p[1] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+        p[2] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+        p[3] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+    };
+    write_u32(out_bmp.data() + 2, static_cast<uint32_t>(total_size_u64));
+    write_u32(out_bmp.data() + 6, 0U);
+    write_u32(out_bmp.data() + 10, static_cast<uint32_t>(off_bits_u64));
+    std::memcpy(out_bmp.data() + 14, buf, size);
+    return true;
 }
 
 std::vector<cv::Mat> DecodeGifKeyframesWithStb(const uint8_t* buf, size_t size) {
@@ -2579,10 +2612,15 @@ OcrResult PPOCRv6Engine::Recognize(const OcrImageInput& input) {
 
     // Decode JPEG with IMREAD_COLOR so OpenCV honors EXIF orientation tags; preserve IMREAD_UNCHANGED
     // for PNG/WebP/TIFF so alpha-transparent backgrounds still composite cleanly over white.
+    std::vector<uint8_t> wrapped_dib;
+    cv::Mat decode_buf_view = buf_view;
+    if (TryWrapHeaderlessDibAsBmp(input.encoded_bytes, input.encoded_size, wrapped_dib)) {
+        decode_buf_view = cv::Mat(1, static_cast<int>(wrapped_dib.size()), CV_8UC1, wrapped_dib.data());
+    }
     const int decode_flags = IsJpegHeader(input.encoded_bytes, input.encoded_size)
         ? cv::IMREAD_COLOR
         : cv::IMREAD_UNCHANGED;
-    const cv::Mat raw_img = cv::imdecode(buf_view, decode_flags);
+    const cv::Mat raw_img = cv::imdecode(decode_buf_view, decode_flags);
     if (raw_img.empty()) {
         result.error_message = "Failed to decode image buffer";
         return result;
