@@ -43,7 +43,7 @@ cmake -B "${WORK_DIR}/build" -S "${WORK_DIR}/opencv-${VER}" "${CMAKE_EXTRA[@]}" 
     -DBUILD_WEBP=ON -DWITH_WEBP=ON \
     -DWITH_GDAL=OFF -DWITH_IPP=OFF -DWITH_ITT=OFF -DWITH_ADE=OFF \
     -DWITH_PROTOBUF=OFF -DWITH_FFMPEG=OFF -DWITH_GSTREAMER=OFF \
-    -DWITH_OPENEXR=OFF -DWITH_JASPER=OFF -DWITH_OPENJPEG=OFF \
+    -DWITH_OPENEXR=OFF -DWITH_JASPER=OFF -DBUILD_OPENJPEG=ON -DWITH_OPENJPEG=ON \
     -DWITH_GTK=OFF -DWITH_QT=OFF -DWITH_V4L=OFF -DWITH_1394=OFF \
     -DWITH_CUDA=OFF -DWITH_OPENCL=OFF -DWITH_LAPACK=OFF -DWITH_EIGEN=OFF \
     -DWITH_TBB=OFF -DWITH_OPENMP=OFF \
@@ -54,4 +54,5 @@ cmake --build "${WORK_DIR}/build" -j"$(nproc 2>/dev/null || echo 4)"
 cmake --install "${WORK_DIR}/build"
 rm -rf "${INSTALL_DIR}/share/opencv4/haarcascades" "${INSTALL_DIR}/share/opencv4/lbpcascades"
 find "${INSTALL_DIR}" -maxdepth 4 -name "OpenCVConfig.cmake"
+find "${INSTALL_DIR}" -name "*openjp2*.a" | grep -q .
 du -sh "${INSTALL_DIR}"
