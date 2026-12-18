@@ -15,14 +15,23 @@ namespace
 	{
 		int expected_w;
 		int expected_h;
+		int expected_bpp;
+		std::string expected_ext;
 		int hits;
-		bool valid_bmp;
+		bool valid_img;
+		std::string last_name;
+		std::vector<unsigned char> last_bytes;
 		std::string error;
 
-		CallbackState(int w, int h)
-			: expected_w(w), expected_h(h), hits(0), valid_bmp(false)
+		CallbackState(int w, int h, int bpp = 1, const std::string& ext = ".bmp")
+			: expected_w(w), expected_h(h), expected_bpp(bpp), expected_ext(ext), hits(0), valid_img(false)
 		{}
 	};
+
+	bool ends_with(const std::string& s, const std::string& suffix)
+	{
+		return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+	}
 
 	uint32_t read_u32_le(const unsigned char* p)
 	{
@@ -41,10 +50,51 @@ namespace
 	{
 		CallbackState* state = static_cast<CallbackState*>(user_data);
 		state->hits++;
+		state->last_name = image_name;
+		if (image_buffer && image_size > 0)
+		{
+			const unsigned char* ub = reinterpret_cast<const unsigned char*>(image_buffer);
+			state->last_bytes.assign(ub, ub + image_size);
+		}
+		else
+		{
+			state->last_bytes.clear();
+		}
+
+		if (!state->expected_ext.empty() && !ends_with(image_name, state->expected_ext))
+		{
+			state->error = "Unexpected extension on " + image_name + ", expected " + state->expected_ext;
+			return "";
+		}
+
+		if (state->expected_ext == ".jpg")
+		{
+			const unsigned char* buf = reinterpret_cast<const unsigned char*>(image_buffer);
+			if (!buf || image_size < 4 || buf[0] != 0xFF || buf[1] != 0xD8)
+			{
+				state->error = "Missing JPEG SOI header";
+				return "";
+			}
+			state->valid_img = true;
+			return "[DECODED_IMAGE:" + image_name + "]";
+		}
+
+		if (state->expected_ext == ".jp2")
+		{
+			const unsigned char jp2_sig[12] = {0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A};
+			const unsigned char* buf = reinterpret_cast<const unsigned char*>(image_buffer);
+			if (!buf || image_size < sizeof(jp2_sig) || memcmp(buf, jp2_sig, sizeof(jp2_sig)) != 0)
+			{
+				state->error = "Missing JP2 box signature";
+				return "";
+			}
+			state->valid_img = true;
+			return "[DECODED_IMAGE:" + image_name + "]";
+		}
 
 		if (!image_buffer || image_size < 62)
 		{
-			state->error = "Buffer too small for 1-bpp BMP";
+			state->error = "Buffer too small for BMP";
 			return "";
 		}
 
@@ -60,47 +110,51 @@ namespace
 		int32_t height = (int32_t)read_u32_le(buf + 22);
 		uint16_t bpp = read_u16_le(buf + 28);
 
-		if (width != (uint32_t)state->expected_w || (height != state->expected_h && height != -state->expected_h))
+		if (state->expected_w > 0 &&
+		    (width != (uint32_t)state->expected_w || (height != state->expected_h && height != -state->expected_h)))
 		{
 			state->error = "Unexpected BMP dimensions";
 			return "";
 		}
-		if (bpp != 1 || offset >= image_size)
+		if ((state->expected_bpp > 0 && bpp != (uint16_t)state->expected_bpp) || offset >= image_size)
 		{
 			state->error = "Unexpected bpp or pixel offset";
 			return "";
 		}
 
-		// Verify decoded pixel area is non-uniform (contains both ink and background)
-		bool has_zero = false;
-		bool has_nonzero = false;
+		// Verify decoded pixel area is non-uniform (contains both dark ink and bright background)
+		bool has_low = false;
+		bool has_high = false;
 		for (size_t i = offset; i < image_size; ++i)
 		{
-			if (buf[i] != 0x00)
-				has_nonzero = true;
-			if (buf[i] != 0xFF)
-				has_zero = true;
-			if (has_zero && has_nonzero)
+			if (buf[i] != 0x00 && buf[i] >= 0x80)
+				has_high = true;
+			if (buf[i] != 0xFF && buf[i] < 0x80)
+				has_low = true;
+			if (has_low && has_high)
 				break;
 		}
-		if (!has_zero || !has_nonzero)
+		if (!has_low || !has_high)
 		{
 			state->error = "Decoded BMP pixel buffer is uniform/blank";
 			return "";
 		}
 
-		state->valid_bmp = true;
+		state->valid_img = true;
 		return "[DECODED_IMAGE:" + image_name + "]";
 	}
 
 	bool run_case(const std::string& file_name,
 	              int expected_w,
 	              int expected_h,
-	              const std::string& required_substr)
+	              const std::string& required_substr,
+	              int expected_bpp = 1,
+	              const std::string& expected_ext = ".bmp",
+	              int min_hits = 1)
 	{
 		// 1. File-path extraction test (requires explicit setParseDocumentImages(true))
 		{
-			CallbackState state(expected_w, expected_h);
+			CallbackState state(expected_w, expected_h, expected_bpp, expected_ext);
 			PlainTextExtractor extractor;
 			extractor.setImageParserCallback(verify_bmp_callback, &state);
 			extractor.setParseDocumentImages(true);
@@ -110,16 +164,28 @@ namespace
 				std::cerr << "FAIL (processFile): " << file_name << std::endl;
 				return false;
 			}
-			if (state.hits < 1 || !state.valid_bmp)
+			if (min_hits == 0)
+			{
+				if (state.hits != 0)
+				{
+					std::cerr << "FAIL (expected 0 hits on file): " << file_name << " got hits=" << state.hits << std::endl;
+					return false;
+				}
+			}
+			else if (state.hits < min_hits || !state.valid_img)
 			{
 				std::cerr << "FAIL (callback check on file): " << file_name
 				          << " hits=" << state.hits << " err=" << state.error << std::endl;
 				return false;
 			}
-			if (text.find("[DECODED_IMAGE:") == std::string::npos ||
-			    (!required_substr.empty() && text.find(required_substr) == std::string::npos))
+			if (min_hits > 0 && text.find("[DECODED_IMAGE:") == std::string::npos)
 			{
 				std::cerr << "FAIL (missing injected OCR/text on file): " << file_name << std::endl;
+				return false;
+			}
+			if (!required_substr.empty() && text.find(required_substr) == std::string::npos)
+			{
+				std::cerr << "FAIL (missing required text on file): " << file_name << std::endl;
 				return false;
 			}
 		}
@@ -133,7 +199,7 @@ namespace
 				return false;
 			}
 			std::string content((std::istreambuf_iterator<char>(src)), std::istreambuf_iterator<char>());
-			CallbackState state(expected_w, expected_h);
+			CallbackState state(expected_w, expected_h, expected_bpp, expected_ext);
 			PlainTextExtractor extractor;
 			extractor.setImageParserCallback(verify_bmp_callback, &state);
 			extractor.setParseDocumentImages(true);
@@ -143,21 +209,34 @@ namespace
 				std::cerr << "FAIL (processFile buffer): " << file_name << std::endl;
 				return false;
 			}
-			if (state.hits < 1 || !state.valid_bmp)
+			if (min_hits == 0)
+			{
+				if (state.hits != 0)
+				{
+					std::cerr << "FAIL (expected 0 hits on buffer): " << file_name << " got hits=" << state.hits << std::endl;
+					return false;
+				}
+			}
+			else if (state.hits < min_hits || !state.valid_img)
 			{
 				std::cerr << "FAIL (callback check on buffer): " << file_name
 				          << " hits=" << state.hits << " err=" << state.error << std::endl;
 				return false;
 			}
-			if (text.find("[DECODED_IMAGE:") == std::string::npos ||
-			    (!required_substr.empty() && text.find(required_substr) == std::string::npos))
+			if (min_hits > 0 && text.find("[DECODED_IMAGE:") == std::string::npos)
 			{
 				std::cerr << "FAIL (missing injected OCR/text on buffer): " << file_name << std::endl;
 				return false;
 			}
+			if (!required_substr.empty() && text.find(required_substr) == std::string::npos)
+			{
+				std::cerr << "FAIL (missing required text on buffer): " << file_name << std::endl;
+				return false;
+			}
 		}
 
-		std::cout << "PASS: " << file_name << " (" << expected_w << "x" << expected_h << " 1-bpp BMP decoded)" << std::endl;
+		std::cout << "PASS: " << file_name << " (" << expected_w << "x" << expected_h
+		          << " ext=" << expected_ext << " hits>=" << min_hits << ")" << std::endl;
 		return true;
 	}
 }
@@ -182,6 +261,28 @@ int main()
 	if (!run_case("testPDF_CCITT_G4.pdf", 400, 100, ""))
 		return 1;
 	if (!run_case("testPDF_CCITT_G3.pdf", 400, 100, ""))
+		return 1;
+	if (!run_case("testPDF_edge_flate_dct.pdf", 520, 160, "", 0, ".jpg", 1))
+		return 1;
+	if (!run_case("testPDF_edge_a85_fl_dct_short.pdf", 520, 160, "", 0, ".jpg", 1))
+		return 1;
+	if (!run_case("testPDF_edge_rle_gray.pdf", 520, 160, "", 8, ".bmp", 1))
+		return 1;
+	if (!run_case("testPDF_edge_predictor15_rgb.pdf", 520, 160, "", 24, ".bmp", 1))
+		return 1;
+	if (!run_case("testPDF_edge_indexed_4bit.pdf", 520, 160, "", 24, ".bmp", 1))
+		return 1;
+	if (!run_case("testPDF_edge_cmyk_smask.pdf", 520, 160, "", 24, ".bmp", 1))
+		return 1;
+	if (!run_case("testPDF_edge_inline_a85_dct.pdf", 520, 160, "", 0, ".jpg", 1))
+		return 1;
+	if (!run_case("testPDF_edge_inline_raw_and_flate.pdf", 520, 160, "", 0, ".bmp", 2))
+		return 1;
+	if (!run_case("testPDF_edge_annot_and_header_scan.pdf", 0, 0, "H0", 0, ".jpg", 2))
+		return 1;
+	if (!run_case("testPDF_edge_flate_jpx.pdf", 64, 64, "", 0, ".jp2", 1))
+		return 1;
+	if (!run_case("testPDF_edge_dual_layer_skip.pdf", 0, 0, "DUALLAYERBODYLINE0ABCDEFGH", 0, ".jpg", 0))
 		return 1;
 	return 0;
 }

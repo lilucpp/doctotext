@@ -963,6 +963,7 @@ struct PDFParser::Implementation
 				Tw,
 				Ts,
 				Do,
+				BI,
 				usecmap,
 				begincidrange,
 				endcidrange,
@@ -986,10 +987,15 @@ struct PDFParser::Implementation
 					CompressionCodes()
 					{
 						insert(std::pair<std::string, CompressionTypes>("ASCIIHexDecode", ascii_hex));
+						insert(std::pair<std::string, CompressionTypes>("AHx", ascii_hex));
 						insert(std::pair<std::string, CompressionTypes>("LZWDecode", lzw));
+						insert(std::pair<std::string, CompressionTypes>("LZW", lzw));
 						insert(std::pair<std::string, CompressionTypes>("RunLengthDecode", rle));
+						insert(std::pair<std::string, CompressionTypes>("RL", rle));
 						insert(std::pair<std::string, CompressionTypes>("ASCII85Decode", ascii_85));
+						insert(std::pair<std::string, CompressionTypes>("A85", ascii_85));
 						insert(std::pair<std::string, CompressionTypes>("FlateDecode", flat));
+						insert(std::pair<std::string, CompressionTypes>("Fl", flat));
 						insert(std::pair<std::string, CompressionTypes>("CCITTFaxDecode", ccitt));
 						insert(std::pair<std::string, CompressionTypes>("CCF", ccitt));
 						insert(std::pair<std::string, CompressionTypes>("JBIG2Decode", jbig2));
@@ -1015,6 +1021,7 @@ struct PDFParser::Implementation
 						insert(std::pair<std::string, OperatorTypes>("ET", ET));
 						insert(std::pair<std::string, OperatorTypes>("Tf", Tf));
 						insert(std::pair<std::string, OperatorTypes>("Do", Do));
+						insert(std::pair<std::string, OperatorTypes>("BI", BI));
 						insert(std::pair<std::string, OperatorTypes>("TZ", TZ));
 						insert(std::pair<std::string, OperatorTypes>("cm", cm));
 						insert(std::pair<std::string, OperatorTypes>("q", q));
@@ -1042,6 +1049,19 @@ struct PDFParser::Implementation
 			static OperatorCodes m_operator_codes;
 
 		public:
+			static std::string normalizeFilterName(const std::string& filter_name)
+			{
+				if (filter_name == "Fl" || filter_name == "FlateDecode") return "FlateDecode";
+				if (filter_name == "A85" || filter_name == "ASCII85Decode") return "ASCII85Decode";
+				if (filter_name == "AHx" || filter_name == "ASCIIHexDecode") return "ASCIIHexDecode";
+				if (filter_name == "LZW" || filter_name == "LZWDecode") return "LZWDecode";
+				if (filter_name == "RL" || filter_name == "RunLengthDecode") return "RunLengthDecode";
+				if (filter_name == "CCF" || filter_name == "CCITTFaxDecode") return "CCITTFaxDecode";
+				if (filter_name == "DCT" || filter_name == "DCTDecode") return "DCTDecode";
+				if (filter_name == "JPX" || filter_name == "JPXDecode") return "JPXDecode";
+				return filter_name;
+			}
+
 			static CompressionTypes getCompressionCode(const std::string& compression_name)
 			{
 				CompressionCodes::const_iterator it = m_compression_codes.find(compression_name);
@@ -1733,9 +1753,11 @@ struct PDFParser::Implementation
 							size_t m_early_change;
 							bool m_next_byte_is_predictor;
 							int m_current_predictor;
-							int m_current_row_index;
-							int m_bpp;
-							std::vector<char> m_previos;
+							size_t m_current_row_index;
+							size_t m_bpp;
+							size_t m_row_bytes;
+							std::vector<unsigned char> m_prev_row;
+							std::vector<unsigned char> m_cur_row;
 
 							Predictior(PDFDictionary& decode_params)
 							{
@@ -1744,33 +1766,36 @@ struct PDFParser::Implementation
 									m_predictor = 1;
 									PDFNumericInteger* pred_numeric = decode_params.getObjAsNumericInteger("Predictor");
 									if (pred_numeric)
-										m_predictor = (*pred_numeric)();
+										m_predictor = (size_t)(*pred_numeric)();
 
 									m_colors = 1;
 									PDFNumericInteger* color_numeric = decode_params.getObjAsNumericInteger("Colors");
-									if (color_numeric)
-										m_colors = (*color_numeric)();
+									if (color_numeric && (*color_numeric)() > 0)
+										m_colors = (size_t)(*color_numeric)();
 
 									m_bpc = 8;
 									PDFNumericInteger* bpc_numeric = decode_params.getObjAsNumericInteger("BitsPerComponent");
-									if (bpc_numeric)
-										m_colors = (*bpc_numeric)();
+									if (bpc_numeric && (*bpc_numeric)() > 0)
+										m_bpc = (size_t)(*bpc_numeric)();
 
 									m_columns = 1;
 									PDFNumericInteger* columns_numeric = decode_params.getObjAsNumericInteger("Columns");
-									if (columns_numeric)
-										m_columns = (*columns_numeric)();
+									if (columns_numeric && (*columns_numeric)() > 0)
+										m_columns = (size_t)(*columns_numeric)();
 
 									m_early_change = 1;
 									PDFNumericInteger* early_change_numeric = decode_params.getObjAsNumericInteger("EarlyChange");
 									if (early_change_numeric)
-										m_early_change = (*early_change_numeric)();
+										m_early_change = (size_t)(*early_change_numeric)();
 								}
 								catch (doctotextex::CustomException& ex)
 								{
 									ex.appendError("Error while creating predictor handler for decoding");
 									throw;
 								}
+
+								if (m_colors > 16 || m_bpc > 32 || m_columns > 131072)
+									throw doctotextex::CustomException("Predictor parameters out of bounds");
 
 								if (m_predictor >= 10)
 								{
@@ -1780,11 +1805,17 @@ struct PDFParser::Implementation
 								else
 								{
 									m_next_byte_is_predictor = false;
-									m_current_predictor = m_predictor;
+									m_current_predictor = (int)m_predictor;
 								}
 								m_current_row_index = 0;
-								m_bpp = (m_bpc * m_colors) >> 3;
-								m_previos.resize((m_columns * m_colors * m_bpc) >> 3, 0);
+								m_bpp = (m_bpc * m_colors + 7) >> 3;
+								if (m_bpp == 0)
+									m_bpp = 1;
+								m_row_bytes = (m_columns * m_colors * m_bpc + 7) >> 3;
+								if (m_row_bytes == 0)
+									m_row_bytes = 1;
+								m_prev_row.assign(m_row_bytes, 0);
+								m_cur_row.assign(m_row_bytes, 0);
 							}
 
 							void decode(unsigned char* src, unsigned int src_len, std::vector<unsigned char>& dest)
@@ -1798,66 +1829,74 @@ struct PDFParser::Implementation
 								size_t read_index = 0;
 								while (read_index < src_len)
 								{
-									char ch = src[read_index++];
+									unsigned char ch = src[read_index++];
 									if (m_next_byte_is_predictor)
 									{
-										m_current_predictor = ch + 10;
+										if (ch > 4)
+											throw doctotextex::CustomException("Predictor cannot decode data, unsupported PNG row filter: " + uint_to_string(ch));
+										m_current_predictor = (int)ch + 10;
 										m_next_byte_is_predictor = false;
 									}
 									else
 									{
+										unsigned char left = (m_current_row_index >= m_bpp) ? m_cur_row[m_current_row_index - m_bpp] : 0;
+										unsigned char up = m_prev_row[m_current_row_index];
+										unsigned char up_left = (m_current_row_index >= m_bpp) ? m_prev_row[m_current_row_index - m_bpp] : 0;
+										unsigned char val = 0;
 										switch (m_current_predictor)
 										{
 											case 2:
 											{
-												if (m_bpc == 8)
-												{
-													int tmp = 0;
-													if (m_current_row_index - m_bpp >= 0)
-														tmp = m_previos[m_current_row_index - m_bpp];
-													m_previos[m_current_row_index++] = ch + tmp;
-													break;
-												}
-												throw doctotextex::CustomException("Predictor cannot decode data, unsupported bpc value: " + m_bpc);
+												if (m_bpc != 8)
+													throw doctotextex::CustomException("Predictor cannot decode data, unsupported bpc value: " + uint_to_string(m_bpc));
+												val = static_cast<unsigned char>((static_cast<unsigned int>(ch) + left) & 0xFFU);
+												break;
 											}
 											case 10:
 											{
-												m_previos[m_current_row_index++] = ch;
+												val = ch;
 												break;
 											}
 											case 11:
 											{
-												int tmp = 0;
-												if (m_current_row_index - m_bpp >= 0)
-													tmp = m_previos[m_current_row_index - m_bpp];
-												m_previos[m_current_row_index++] = ch + tmp;
+												val = static_cast<unsigned char>((static_cast<unsigned int>(ch) + left) & 0xFFU);
 												break;
 											}
 											case 12:
 											{
-												m_previos[m_current_row_index++] += ch;
+												val = static_cast<unsigned char>((static_cast<unsigned int>(ch) + up) & 0xFFU);
 												break;
 											}
 											case 13:
 											{
-												int tmp = 0;
-												if (m_current_row_index - m_bpp >= 0)
-													tmp = m_previos[m_current_row_index - m_bpp];
-												m_previos[m_current_row_index++] = ((tmp + m_previos[m_current_row_index]) >> 1) + ch;
+												val = static_cast<unsigned char>((static_cast<unsigned int>(ch) + ((static_cast<unsigned int>(left) + up) >> 1)) & 0xFFU);
 												break;
 											}
 											case 14:
-											case 15:
+											{
+												int a = (int)left;
+												int b = (int)up;
+												int c = (int)up_left;
+												int p = a + b - c;
+												int pa = std::abs(p - a);
+												int pb = std::abs(p - b);
+												int pc = std::abs(p - c);
+												int pr = (pa <= pb && pa <= pc) ? a : ((pb <= pc) ? b : c);
+												val = static_cast<unsigned char>((static_cast<int>(ch) + pr) & 0xFF);
+												break;
+											}
+											default:
 												throw doctotextex::CustomException("Predictor cannot decode data, unsupported predictor value: " + uint_to_string(m_current_predictor));
 										}
+										m_cur_row[m_current_row_index++] = val;
 									}
 
-									if (m_current_row_index >= m_previos.size())
+									if (m_current_row_index >= m_row_bytes)
 									{
 										m_current_row_index = 0;
-										m_next_byte_is_predictor = m_current_predictor >= 10;
-										for (size_t i = 0; i < m_previos.size(); ++i)
-											dest.push_back(m_previos[i]);
+										m_next_byte_is_predictor = m_predictor >= 10;
+										dest.insert(dest.end(), m_cur_row.begin(), m_cur_row.end());
+										m_prev_row.swap(m_cur_row);
 									}
 								}
 							}
@@ -2331,6 +2370,366 @@ struct PDFParser::Implementation
 								return strtol(ptr->m_buffer, NULL, 10);
 							}
 
+							static bool isPdfWhitespaceChar(unsigned char ch)
+							{
+								return ch == 0 || ch == 9 || ch == 10 || ch == 12 || ch == 13 || ch == ' ';
+							}
+
+							static std::string normalizeInlineImageKey(const std::string& key)
+							{
+								if (key == "BPC") return "BitsPerComponent";
+								if (key == "CS") return "ColorSpace";
+								if (key == "D") return "Decode";
+								if (key == "DP") return "DecodeParms";
+								if (key == "F") return "Filter";
+								if (key == "H") return "Height";
+								if (key == "IM") return "ImageMask";
+								if (key == "I") return "Interpolate";
+								if (key == "W") return "Width";
+								return key;
+							}
+
+							static std::string normalizeInlineImageNameVal(const std::string& val, bool is_cs, bool is_filter)
+							{
+								if (is_cs)
+								{
+									if (val == "G") return "DeviceGray";
+									if (val == "RGB") return "DeviceRGB";
+									if (val == "CMYK") return "DeviceCMYK";
+									if (val == "I") return "Indexed";
+								}
+								if (is_filter)
+								{
+									return PDFReader::normalizeFilterName(val);
+								}
+								return val;
+							}
+
+							static PDFObject* readCurrentTokenAsObject(PDFStreamIterator& it, bool is_cs, bool is_filter, int depth = 0)
+							{
+								if (depth >= 8)
+									return NULL;
+								switch (it.getType())
+								{
+									case name:
+									{
+										PDFName* nm = new PDFName;
+										std::string raw(it.getData() + 1, it.getDataLength() > 0 ? it.getDataLength() - 1 : 0);
+										nm->m_value = normalizeInlineImageNameVal(raw, is_cs, is_filter);
+										return nm;
+									}
+									case int_numeric:
+									{
+										PDFNumericInteger* ni = new PDFNumericInteger;
+										std::string s(it.getData(), it.getDataLength());
+										ni->m_value = strtol(s.c_str(), NULL, 10);
+										return ni;
+									}
+									case float_numeric:
+									{
+										PDFNumericFloat* nf = new PDFNumericFloat;
+										std::string s(it.getData(), it.getDataLength());
+										nf->m_value = strtod(s.c_str(), NULL);
+										return nf;
+									}
+									case boolean:
+									{
+										PDFBoolean* b = new PDFBoolean;
+										b->m_value = (it.getDataLength() >= 4 && memcmp(it.getData(), "true", 4) == 0);
+										return b;
+									}
+									case string:
+									{
+										PDFString* ps = new PDFString;
+										if (it.getDataLength() > 0 && it.getData()[0] == '<')
+										{
+											std::string hex;
+											it.toHexString(hex);
+											ps->m_is_hex = true;
+											ps->m_value = hex;
+										}
+										else if (it.getDataLength() >= 2)
+										{
+											ps->m_is_hex = false;
+											ps->m_value.assign(it.getData() + 1, it.getDataLength() - 2);
+										}
+										return ps;
+									}
+									case null:
+										return new PDFNull;
+									case array:
+									{
+										PDFArray* arr = new PDFArray;
+										it.levelDown();
+										while (it.hasNext())
+										{
+											it.getNextElement();
+											if (it.getType() == null && it.getDataLength() == 0)
+												break;
+											PDFObject* elem = readCurrentTokenAsObject(it, is_cs, is_filter, depth + 1);
+											if (elem)
+												arr->m_objects.push_back(elem);
+										}
+										it.levelUp();
+										return arr;
+									}
+									case dictionary:
+									{
+										PDFDictionary* d = new PDFDictionary;
+										it.levelDown();
+										while (it.hasNext())
+										{
+											it.getNextElement();
+											if (it.getType() == null && it.getDataLength() == 0)
+												break;
+											if (it.getType() != name)
+												break;
+											std::string k(it.getData() + 1, it.getDataLength() - 1);
+											if (!it.hasNext())
+												break;
+											it.getNextElement();
+											PDFObject* v = readCurrentTokenAsObject(it, false, false, depth + 1);
+											if (v)
+											{
+												if (d->m_objects.find(k) != d->m_objects.end())
+													delete d->m_objects[k];
+												d->m_objects[k] = v;
+											}
+										}
+										it.levelUp();
+										return d;
+									}
+									default:
+										return NULL;
+								}
+							}
+
+							static bool verifyFlateCandidateEndsCleanly(const unsigned char* data, size_t len)
+							{
+								if (!data || len < 2)
+									return false;
+								z_stream zs;
+								memset(&zs, 0, sizeof(zs));
+								if (inflateInit(&zs) != Z_OK)
+									return false;
+								zs.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(data));
+								zs.avail_in = static_cast<uInt>(len);
+								unsigned char out[2048];
+								int rc = Z_OK;
+								do
+								{
+									zs.next_out = out;
+									zs.avail_out = sizeof(out);
+									rc = inflate(&zs, Z_NO_FLUSH);
+								} while (rc == Z_OK && zs.avail_out == 0);
+								if (rc == Z_OK && zs.avail_in > 0)
+								{
+									// Try one more pass if buffer wasn't full
+									zs.next_out = out;
+									zs.avail_out = sizeof(out);
+									rc = inflate(&zs, Z_FINISH);
+								}
+								inflateEnd(&zs);
+								return rc == Z_STREAM_END;
+							}
+
+							static bool verifyJpegCandidateEndsCleanly(const unsigned char* data, size_t len)
+							{
+								if (!data || len < 4)
+									return false;
+								if (data[0] != 0xFF || data[1] != 0xD8)
+									return false;
+								for (size_t back = 0; back < 8 && len >= back + 2; ++back)
+								{
+									size_t p = len - 2 - back;
+									if (data[p] == 0xFF && data[p + 1] == 0xD9)
+										return true;
+								}
+								return false;
+							}
+
+							bool consumeInlineImage(PDFDictionary& out_dict, std::vector<unsigned char>& out_raw_data)
+							{
+								out_dict.clearDictionary();
+								out_raw_data.clear();
+								Pointer* ptr = &m_pointers_stack[m_depth];
+								// Advance past the just-read "BI" token
+								ptr->m_buffer += ptr->m_element_size;
+								ptr->m_buffer_size -= ptr->m_element_size;
+								ptr->m_element_size = 0;
+								ptr->m_type = null;
+
+								bool found_id = false;
+								while (hasNext())
+								{
+									getNextElement();
+									if (getType() == operator_obj && toPlainText() == "ID")
+									{
+										found_id = true;
+										break;
+									}
+									if (getType() == null && getDataLength() == 0)
+										break;
+									if (getType() != name)
+										return false;
+									std::string key = normalizeInlineImageKey(std::string(getData() + 1, getDataLength() - 1));
+									if (!hasNext())
+										return false;
+									getNextElement();
+									if (getType() == operator_obj && toPlainText() == "ID")
+										return false;
+									PDFObject* val = readCurrentTokenAsObject(*this, key == "ColorSpace", key == "Filter");
+									if (val)
+									{
+										if (out_dict.m_objects.find(key) != out_dict.m_objects.end())
+											delete out_dict.m_objects[key];
+										out_dict.m_objects[key] = val;
+									}
+								}
+								if (!found_id)
+									return false;
+
+								ptr = &m_pointers_stack[m_depth];
+								if (ptr->m_buffer_size < ptr->m_element_size)
+									return false;
+								const char* raw_start = ptr->m_buffer + ptr->m_element_size;
+								size_t rem = ptr->m_buffer_size - ptr->m_element_size;
+								if (rem == 0)
+									return false;
+
+								std::string first_filter;
+								PDFObject* f_entry = out_dict["Filter"];
+								if (f_entry)
+								{
+									if (PDFName* fn = f_entry->getName())
+										first_filter = PDFReader::normalizeFilterName((*fn)());
+									else if (PDFArray* fa = f_entry->getArray())
+									{
+										if (fa->Size() > 0 && fa->getName() == NULL)
+										{
+											PDFName* f0 = (*fa)[0] ? (*fa)[0]->getName() : NULL;
+											if (f0) first_filter = PDFReader::normalizeFilterName((*f0)());
+										}
+									}
+								}
+
+								// ISO 32000-1 §8.9.7: single whitespace character after ID (tolerate CRLF before JPEG/zlib header)
+								if (isPdfWhitespaceChar(static_cast<unsigned char>(raw_start[0])))
+								{
+									if (raw_start[0] == '\r' && rem >= 4 && raw_start[1] == '\n' &&
+									    ((first_filter == "DCTDecode" && static_cast<unsigned char>(raw_start[2]) == 0xFF && static_cast<unsigned char>(raw_start[3]) == 0xD8) ||
+									     (first_filter == "FlateDecode" && static_cast<unsigned char>(raw_start[2]) == 0x78)))
+									{
+										raw_start += 2;
+										rem -= 2;
+									}
+									else
+									{
+										raw_start += 1;
+										rem -= 1;
+									}
+								}
+
+								const unsigned char* ustart = reinterpret_cast<const unsigned char*>(raw_start);
+								auto commit_after_ei = [&](size_t ei_pos, size_t data_len) -> bool {
+									if (data_len == 0)
+										return false;
+									out_raw_data.assign(ustart, ustart + data_len);
+									Pointer* cur = &m_pointers_stack[m_depth];
+									cur->m_buffer = const_cast<char*>(raw_start + ei_pos + 2);
+									cur->m_buffer_size = rem - (ei_pos + 2);
+									cur->m_element_size = 0;
+									cur->m_type = null;
+									return true;
+								};
+
+								// For uncompressed streams with known geometry, use exact expected byte size if "EI" follows
+								if (first_filter.empty())
+								{
+									long w = out_dict.getValAsInteger("Width", 0);
+									long h = out_dict.getValAsInteger("Height", 0);
+									bool im = out_dict.getValAsBoolean("ImageMask", false);
+									long bpc = out_dict.getValAsInteger("BitsPerComponent", im ? 1 : 8);
+									int comp = 1;
+									if (!im)
+									{
+										std::string cs = out_dict.getValAsString("ColorSpace", "");
+										if (cs == "DeviceRGB" || cs == "CalRGB") comp = 3;
+										else if (cs == "DeviceCMYK") comp = 4;
+										else if (PDFArray* csa = out_dict.getObjAsArray("ColorSpace"))
+										{
+											PDFName* c0 = (csa->Size() > 0 && (*csa)[0]) ? (*csa)[0]->getName() : NULL;
+											if (c0 && ((*c0)() == "CalRGB" || (*c0)() == "Lab")) comp = 3;
+										}
+									}
+									if (w > 0 && h > 0 && bpc > 0)
+									{
+										uint64_t expected = (((uint64_t)w * (uint64_t)comp * (uint64_t)bpc + 7ULL) / 8ULL) * (uint64_t)h;
+										if (expected > 0 && expected + 2 <= rem)
+										{
+											for (size_t slack = 0; slack <= 2 && expected + slack + 2 <= rem; ++slack)
+											{
+												size_t p = (size_t)expected + slack;
+												if ((slack == 0 || isPdfWhitespaceChar(ustart[p - 1])) &&
+												    raw_start[p] == 'E' && raw_start[p + 1] == 'I' &&
+												    (p + 2 == rem || isPdfWhitespaceChar(ustart[p + 2])))
+												{
+													return commit_after_ei(p, (size_t)expected);
+												}
+											}
+										}
+									}
+								}
+
+								// Compressed / variable-length stream scan for <ws>EI<ws|EOF>
+								size_t fallback_pos = std::string::npos;
+								for (size_t k = 0; k + 1 < rem; ++k)
+								{
+									if (raw_start[k] != 'E' || raw_start[k + 1] != 'I')
+										continue;
+									if (k > 0 && !isPdfWhitespaceChar(ustart[k - 1]))
+										continue;
+									if (k + 2 < rem && !isPdfWhitespaceChar(ustart[k + 2]))
+										continue;
+
+									size_t data_len = (k > 0) ? (k - 1) : 0;
+									if (fallback_pos == std::string::npos)
+										fallback_pos = k;
+
+									bool verified = true;
+									if (first_filter == "DCTDecode" && !out_dict["Filter"]->isArray())
+									{
+										verified = verifyJpegCandidateEndsCleanly(ustart, data_len);
+									}
+									else if (first_filter == "FlateDecode")
+									{
+										verified = verifyFlateCandidateEndsCleanly(ustart, data_len);
+									}
+									else if (first_filter == "ASCII85Decode")
+									{
+										verified = false;
+										for (size_t p = 0; p + 1 < data_len; ++p)
+										{
+											if (raw_start[p] == '~' && raw_start[p + 1] == '>')
+											{
+												verified = true;
+												break;
+											}
+										}
+									}
+
+									if (verified)
+										return commit_after_ei(k, data_len);
+								}
+
+								if (fallback_pos != std::string::npos)
+								{
+									size_t data_len = (fallback_pos > 0) ? (fallback_pos - 1) : 0;
+									return commit_after_ei(fallback_pos, data_len);
+								}
+								return false;
+							}
+
 						private:
 							void readOperator(Pointer& ptr)
 							{
@@ -2730,16 +3129,30 @@ struct PDFParser::Implementation
 				private:
 					static void ascii_85_decode(std::vector<unsigned char>& src, std::vector<unsigned char>& dest)
 					{
-						const unsigned long powers_85[5] = { 85 * 85 * 85 * 85, 85 * 85 * 85, 85 * 85, 85, 1 };
+						const unsigned int powers_85[5] = { 85u * 85u * 85u * 85u, 85u * 85u * 85u, 85u * 85u, 85u, 1u };
 						int count = 0;
 						unsigned int tuple = 0;
 						size_t index_read = 0;
 						size_t len = src.size();
 						dest.clear();
 
+						// Skip optional leading whitespace and Adobe "<~" wrapper if present
+						while (index_read < len &&
+						       (src[index_read] == ' ' || src[index_read] == '\t' ||
+						        src[index_read] == '\r' || src[index_read] == '\n' ||
+						        src[index_read] == '\0' || src[index_read] == '\f'))
+						{
+							++index_read;
+						}
+						if (index_read + 1 < len && src[index_read] == '<' && src[index_read + 1] == '~')
+						{
+							index_read += 2;
+						}
+
 						try
 						{
-							while (index_read < len)
+							bool seen_eod = false;
+							while (index_read < len && !seen_eod)
 							{
 								unsigned char ch = src[index_read++];
 								switch (ch)
@@ -2753,9 +3166,10 @@ struct PDFParser::Implementation
 										dest.push_back(0);
 										break;
 									case '~':
-										if(index_read < len && src[index_read] != '>')
+										if (index_read < len && src[index_read] != '>')
 											throw doctotextex::CustomException("Invalid end of compressed stream");
-										return;
+										seen_eod = true;
+										break;
 									case '\n':
 									case '\r':
 									case '\t':
@@ -2768,30 +3182,31 @@ struct PDFParser::Implementation
 									default:
 										if (ch < '!' || ch > 'u')
 											throw doctotextex::CustomException("Invalid character");
-										tuple += (ch - '!') * powers_85[count++];
+										tuple += static_cast<unsigned int>(ch - '!') * powers_85[count++];
 										if (count == 5)
 										{
-											dest.push_back(tuple >> 24);
-											dest.push_back((tuple & 0x00FF0000) >> 16);
-											dest.push_back((tuple & 0x0000FF00) >> 8);
-											dest.push_back(tuple & 0x000000FF);
+											dest.push_back(static_cast<unsigned char>((tuple >> 24) & 0xFFu));
+											dest.push_back(static_cast<unsigned char>((tuple >> 16) & 0xFFu));
+											dest.push_back(static_cast<unsigned char>((tuple >> 8) & 0xFFu));
+											dest.push_back(static_cast<unsigned char>(tuple & 0xFFu));
 											count = 0;
 											tuple = 0;
 										}
 										break;
 								}
 							}
-							if (count > 0)
+							if (count > 1)
 							{
-								tuple += powers_85[--count];
-								int offset = 24;
-								unsigned int mask = 0xFF000000;
-								while (count > 0)
+								int out_bytes = count - 1;
+								while (count < 5)
 								{
-									dest.push_back((tuple && mask) >> offset);
+									tuple += 84u * powers_85[count++];
+								}
+								int offset = 24;
+								for (int k = 0; k < out_bytes; ++k)
+								{
+									dest.push_back(static_cast<unsigned char>((tuple >> offset) & 0xFFu));
 									offset -= 8;
-									mask = mask >> 8;
-									--count;
 								}
 							}
 						}
@@ -2804,6 +3219,9 @@ struct PDFParser::Implementation
 
 					static void lzw_decode(std::vector<unsigned char>& src, std::vector<unsigned char>& dest, PDFDictionary* decode_params)
 					{
+						dest.clear();
+						if (src.empty())
+							return;
 						const unsigned short masks[4] = { 0x01FF, 0x03FF, 0x07FF, 0x0FFF };
 						unsigned int mask = 0;
 						unsigned int code_len = 9;
@@ -2988,6 +3406,8 @@ struct PDFParser::Implementation
 						try
 						{
 							dest.clear();
+							if (src.empty())
+								return;
 							if (decode_params)
 								predictor = new Predictior(*decode_params);
 							stream.zalloc = Z_NULL;
@@ -3089,36 +3509,28 @@ struct PDFParser::Implementation
 
 					static void run_length_decode(std::vector<unsigned char>& src, std::vector<unsigned char>& dest)
 					{
-						int code_len = 0;
 						dest.clear();
 						size_t read_index = 0;
 						size_t len = src.size();
-						try
+						while (read_index < len)
 						{
-							while (read_index != len)
+							unsigned char b = src[read_index++];
+							if (b == 128)
+								break;
+							if (b <= 127)
 							{
-								char ch = src[read_index++];
-								if (!code_len)
-									code_len = ch;
-								else if (code_len == 128)
-									break;
-								else if (code_len <= 127)
-								{
-									dest.push_back(ch);
-									--code_len;
-								}
-								else if (code_len >= 129)
-								{
-									code_len = 257 - code_len;
-									while (code_len--)
-										dest.push_back(ch);
-								}
+								size_t count = static_cast<size_t>(b) + 1;
+								for (size_t k = 0; k < count && read_index < len; ++k)
+									dest.push_back(src[read_index++]);
 							}
-						}
-						catch (doctotextex::CustomException& ex)
-						{
-							ex.appendError("Error while decoding a stream using RLE algorithm");
-							throw;
+							else
+							{
+								if (read_index >= len)
+									break;
+								unsigned char val = src[read_index++];
+								size_t count = 257 - static_cast<size_t>(b);
+								dest.insert(dest.end(), count, val);
+							}
 						}
 					}
 
@@ -3549,30 +3961,64 @@ struct PDFParser::Implementation
 							return "";
 						PDFName* filter_name = m_dictionary->getObjAsName("Filter");
 						if (filter_name)
-							return (*filter_name)();
+							return PDFReader::normalizeFilterName((*filter_name)());
 						PDFArray* filter_array = m_dictionary->getObjAsArray("Filter");
 						if (filter_array && filter_array->Size() > 0)
 						{
 							PDFName* n = filter_array->getObjAsName(0);
 							if (n)
-								return (*n)();
+								return PDFReader::normalizeFilterName((*n)());
 						}
 						return "";
 					}
 
-					bool getDecodedStreamBytes(std::vector<unsigned char>& out_bytes)
+					static bool decodeFilterPipeline(PDFDictionary* dict,
+					                                 const std::vector<unsigned char>& raw_input,
+					                                 std::vector<unsigned char>& out_bytes,
+					                                 bool stop_before_terminal_image_codec,
+					                                 std::string* out_terminal_codec,
+					                                 std::string* out_last_pixel_filter)
 					{
 						out_bytes.clear();
+						if (out_terminal_codec)
+							out_terminal_codec->clear();
+						if (out_last_pixel_filter)
+							out_last_pixel_filter->clear();
+
 						try
 						{
-							if (m_is_in_external_file)
-								return false;
-							PDFObject* filter_entry = (*m_dictionary)["Filter"];
+							PDFObject* filter_entry = dict ? (*dict)["Filter"] : NULL;
 							if (!filter_entry)
-								return readRawStreamBytes(out_bytes);
-							std::vector<PDFName*> filters;
+							{
+								out_bytes = raw_input;
+								return true;
+							}
+
+							std::vector<std::string> filters;
+							if (filter_entry->isArray())
+							{
+								PDFArray* array_filters = filter_entry->getArray();
+								for (size_t i = 0; i < array_filters->Size(); ++i)
+								{
+									PDFName* fn = array_filters->getObjAsName(i);
+									if (!fn)
+										return false;
+									filters.push_back(PDFReader::normalizeFilterName((*fn)()));
+								}
+							}
+							else
+							{
+								PDFName* fn = filter_entry->getName();
+								if (!fn)
+									return false;
+								filters.push_back(PDFReader::normalizeFilterName((*fn)()));
+							}
+
+							if (filters.empty())
+								return false;
+
 							std::vector<PDFDictionary*> filter_options;
-							PDFObject* filter_options_entry = (*m_dictionary)["DecodeParms"];
+							PDFObject* filter_options_entry = dict->m_objects.count("DecodeParms") ? (*dict)["DecodeParms"] : NULL;
 							if (filter_options_entry)
 							{
 								if (filter_options_entry->isArray())
@@ -3584,41 +4030,43 @@ struct PDFParser::Implementation
 								else
 									filter_options.push_back(filter_options_entry->getDictionary());
 							}
-							else
-								filter_options.push_back(NULL);
-
-							if (filter_entry->isArray())
-							{
-								PDFArray* array_filters = filter_entry->getArray();
-								for (size_t i = 0; i < array_filters->Size(); ++i)
-									filters.push_back(array_filters->getObjAsName(i));
-							}
-							else
-								filters.push_back(filter_entry->getName());
-
-							if (filters.empty())
-								return false;
 							while (filter_options.size() < filters.size())
 								filter_options.push_back(NULL);
 
-							if (m_size == 0)
-								return false;
-							std::vector<unsigned char> stream_first_content;
-							std::vector<unsigned char> stream_second_content;
-							stream_second_content.reserve(m_size);
-							if (!readRawStreamBytes(stream_first_content))
+							size_t run_count = filters.size();
+							const std::string& tail = filters.back();
+							if (stop_before_terminal_image_codec && (tail == "DCTDecode" || tail == "JPXDecode"))
+							{
+								if (out_terminal_codec)
+									*out_terminal_codec = tail;
+								run_count = filters.size() - 1;
+							}
+							else if (out_last_pixel_filter)
+							{
+								*out_last_pixel_filter = tail;
+							}
+
+							if (run_count == 0)
+							{
+								out_bytes = raw_input;
+								return !out_bytes.empty();
+							}
+
+							if (raw_input.empty())
 								return false;
 
-							for (size_t i = 0; i < filters.size(); ++i)
+							std::vector<unsigned char> stream_first_content = raw_input;
+							std::vector<unsigned char> stream_second_content;
+							stream_second_content.reserve(raw_input.size());
+
+							for (size_t i = 0; i < run_count; ++i)
 							{
-								if (!filters[i])
-									return false;
 								std::vector<unsigned char>& src = (i % 2 == 0) ? stream_first_content : stream_second_content;
 								std::vector<unsigned char>& dst = (i % 2 == 0) ? stream_second_content : stream_first_content;
-								if (!applyFilter((*filters[i])(), src, dst, filter_options[i], m_dictionary))
+								if (!applyFilter(filters[i], src, dst, filter_options[i], dict))
 									return false;
 							}
-							if (filters.size() % 2 == 1)
+							if (run_count % 2 == 1)
 								out_bytes.swap(stream_second_content);
 							else
 								out_bytes.swap(stream_first_content);
@@ -3628,6 +4076,39 @@ struct PDFParser::Implementation
 						{
 							return false;
 						}
+					}
+
+					bool getDecodedStreamBytes(std::vector<unsigned char>& out_bytes)
+					{
+						out_bytes.clear();
+						if (m_is_in_external_file || !m_dictionary)
+							return false;
+						if (m_size == 0)
+						{
+							PDFObject* filter_entry = (*m_dictionary)["Filter"];
+							if (filter_entry)
+								return false;
+						}
+						std::vector<unsigned char> raw_bytes;
+						if (!readRawStreamBytes(raw_bytes))
+							return false;
+						return decodeFilterPipeline(m_dictionary, raw_bytes, out_bytes, false, NULL, NULL);
+					}
+
+					bool getDecodedImagePayload(std::vector<unsigned char>& out_bytes,
+					                            std::string& out_terminal_codec,
+					                            std::string& out_last_pixel_filter)
+					{
+						out_bytes.clear();
+						out_terminal_codec.clear();
+						out_last_pixel_filter.clear();
+						if (m_is_in_external_file || !m_dictionary || m_size == 0)
+							return false;
+						std::vector<unsigned char> raw_bytes;
+						if (!readRawStreamBytes(raw_bytes) || raw_bytes.empty())
+							return false;
+						return decodeFilterPipeline(m_dictionary, raw_bytes, out_bytes, true,
+						                            &out_terminal_codec, &out_last_pixel_filter);
 					}
 			};
 
@@ -8066,46 +8547,467 @@ struct PDFParser::Implementation
 	std::vector<Attachment> m_attachments;
 	std::set<PDFReader::PDFStream*> m_extracted_attachment_streams;
 
-	static bool createBMP(const std::vector<unsigned char>& pixels, int width, int height, int bpc, PDFReader::PDFDictionary* dict, std::vector<char>& out_bmp)
+	enum PdfColorSpaceKind
 	{
-		if (width <= 0 || height <= 0 || pixels.empty())
+		CS_UNKNOWN = 0,
+		CS_GRAY,
+		CS_RGB,
+		CS_CMYK,
+		CS_INDEXED,
+		CS_SEPARATION,
+		CS_DEVICEN,
+		CS_LAB
+	};
+
+	struct ResolvedColorSpace
+	{
+		PdfColorSpaceKind kind;
+		PdfColorSpaceKind base_kind;
+		int components;
+		int base_components;
+		int hival;
+		std::vector<unsigned char> palette;
+
+		ResolvedColorSpace()
+			: kind(CS_UNKNOWN), base_kind(CS_UNKNOWN), components(0), base_components(0), hival(0)
+		{
+		}
+	};
+
+	static std::string normalizeColorSpaceName(const std::string& name)
+	{
+		if (name == "G" || name == "DeviceGray") return "DeviceGray";
+		if (name == "RGB" || name == "DeviceRGB") return "DeviceRGB";
+		if (name == "CMYK" || name == "DeviceCMYK") return "DeviceCMYK";
+		if (name == "I" || name == "Indexed") return "Indexed";
+		return name;
+	}
+
+	static bool resolveColorSpace(PDFReader::PDFObject* cs_obj, ResolvedColorSpace& out, int depth = 0)
+	{
+		if (!cs_obj || depth >= 4)
 			return false;
 
-		size_t total_pixels = (size_t)width * height;
-		size_t pixel_len = pixels.size();
-
-		if (bpc == 1 || pixel_len == ((size_t)(width + 7) / 8) * height)
+		if (PDFReader::PDFName* nm = cs_obj->getName())
 		{
-			size_t src_stride = (width + 7) / 8;
-			size_t dst_stride = ((width + 31) / 32) * 4;
-			size_t pad = dst_stride - src_stride;
-			size_t img_size = dst_stride * height;
-			size_t offset = 14 + 40 + 8;
-			size_t file_size = offset + img_size;
+			const std::string n = normalizeColorSpaceName((*nm)());
+			if (n == "DeviceGray" || n == "CalGray")
+			{
+				out.kind = CS_GRAY;
+				out.components = 1;
+				return true;
+			}
+			if (n == "DeviceRGB" || n == "CalRGB")
+			{
+				out.kind = CS_RGB;
+				out.components = 3;
+				return true;
+			}
+			if (n == "DeviceCMYK")
+			{
+				out.kind = CS_CMYK;
+				out.components = 4;
+				return true;
+			}
+			return false;
+		}
 
-			out_bmp.resize(file_size);
-			unsigned char* out = (unsigned char*)&out_bmp[0];
+		if (PDFReader::PDFArray* arr = cs_obj->getArray())
+		{
+			if (arr->Size() == 0 || !(*arr)[0])
+				return false;
+			PDFReader::PDFName* tag = (*arr)[0]->getName();
+			if (!tag)
+				return false;
+			const std::string t = normalizeColorSpaceName((*tag)());
 
-			out[0] = 'B'; out[1] = 'M';
-			uint32_t fs = (uint32_t)file_size;
-			memcpy(out + 2, &fs, 4);
-			out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0;
-			uint32_t off = (uint32_t)offset;
-			memcpy(out + 10, &off, 4);
+			if (t == "CalGray")
+			{
+				out.kind = CS_GRAY;
+				out.components = 1;
+				return true;
+			}
+			if (t == "CalRGB")
+			{
+				out.kind = CS_RGB;
+				out.components = 3;
+				return true;
+			}
+			if (t == "Lab")
+			{
+				out.kind = CS_LAB;
+				out.components = 3;
+				return true;
+			}
+			if (t == "ICCBased" && arr->Size() >= 2)
+			{
+				PDFReader::PDFStream* icc = arr->getObjAsStream(1);
+				if (icc && icc->m_dictionary)
+				{
+					long n = icc->m_dictionary->getValAsInteger("N", 0);
+					if (n == 1) { out.kind = CS_GRAY; out.components = 1; return true; }
+					if (n == 3) { out.kind = CS_RGB; out.components = 3; return true; }
+					if (n == 4) { out.kind = CS_CMYK; out.components = 4; return true; }
+					if ((*icc->m_dictionary)["Alternate"])
+						return resolveColorSpace((*icc->m_dictionary)["Alternate"], out, depth + 1);
+				}
+				return false;
+			}
+			if (t == "Indexed" && arr->Size() >= 4)
+			{
+				ResolvedColorSpace base;
+				if (!resolveColorSpace((*arr)[1], base, depth + 1))
+					return false;
+				if (base.kind != CS_GRAY && base.kind != CS_RGB && base.kind != CS_CMYK && base.kind != CS_LAB)
+					return false;
+				long hv = arr->getValAsInteger(2, 255);
+				if (hv < 0) hv = 0;
+				if (hv > 255) hv = 255;
+				std::vector<unsigned char> pal;
+				if ((*arr)[3])
+				{
+					if (PDFReader::PDFString* ps = (*arr)[3]->getString())
+					{
+						ps->ConvertToLiteral();
+						pal.assign(ps->m_value.begin(), ps->m_value.end());
+					}
+					else if (PDFReader::PDFStream* st = (*arr)[3]->getStream())
+					{
+						st->getDecodedStreamBytes(pal);
+					}
+				}
+				if (pal.empty())
+					return false;
+				out.kind = CS_INDEXED;
+				out.base_kind = base.kind;
+				out.base_components = base.components;
+				out.components = 1;
+				out.hival = (int)hv;
+				size_t needed = (size_t)(out.hival + 1) * (size_t)out.base_components;
+				if (pal.size() < needed)
+					pal.resize(needed, 0);
+				out.palette.swap(pal);
+				return true;
+			}
+			if (t == "Separation")
+			{
+				out.kind = CS_SEPARATION;
+				out.components = 1;
+				return true;
+			}
+			if (t == "DeviceN" && arr->Size() >= 2)
+			{
+				PDFReader::PDFArray* names = arr->getObjAsArray(1);
+				int ncomp = names ? (int)names->Size() : 1;
+				if (ncomp >= 1 && ncomp <= 8)
+				{
+					out.kind = CS_DEVICEN;
+					out.components = ncomp;
+					return true;
+				}
+				if (arr->Size() >= 3 && (*arr)[2])
+					return resolveColorSpace((*arr)[2], out, depth + 1);
+			}
+		}
+		return false;
+	}
 
-			memset(out + 14, 0, 40);
-			uint32_t biSize = 40;
-			memcpy(out + 14, &biSize, 4);
-			int32_t biW = width, biH = height;
-			memcpy(out + 18, &biW, 4);
-			memcpy(out + 22, &biH, 4);
-			uint16_t biPlanes = 1, biBitCount = 1;
-			memcpy(out + 26, &biPlanes, 2);
-			memcpy(out + 28, &biBitCount, 2);
-			uint32_t biSizeImg = (uint32_t)img_size;
-			memcpy(out + 34, &biSizeImg, 4);
-			uint32_t biClr = 2;
+	static bool writeBmpHeader(std::vector<char>& out_bmp,
+	                           int width,
+	                           int height,
+	                           int bpp,
+	                           size_t palette_entries,
+	                           size_t dst_stride,
+	                           unsigned char*& out_pixels)
+	{
+		if (width <= 0 || height <= 0 || width > 32768 || height > 32768)
+			return false;
+		const uint64_t offset = 14ULL + 40ULL + (uint64_t)palette_entries * 4ULL;
+		const uint64_t img_size = (uint64_t)dst_stride * (uint64_t)height;
+		const uint64_t file_size = offset + img_size;
+		if (img_size > 256ULL * 1024ULL * 1024ULL || file_size > 0xFFFFFFFFULL)
+			return false;
+
+		out_bmp.resize((size_t)file_size);
+		unsigned char* out = reinterpret_cast<unsigned char*>(&out_bmp[0]);
+		out[0] = 'B';
+		out[1] = 'M';
+		uint32_t fs = (uint32_t)file_size;
+		memcpy(out + 2, &fs, 4);
+		out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0;
+		uint32_t off = (uint32_t)offset;
+		memcpy(out + 10, &off, 4);
+
+		memset(out + 14, 0, 40);
+		uint32_t biSize = 40;
+		memcpy(out + 14, &biSize, 4);
+		int32_t biW = width, biH = height;
+		memcpy(out + 18, &biW, 4);
+		memcpy(out + 22, &biH, 4);
+		uint16_t biPlanes = 1, biBitCount = (uint16_t)bpp;
+		memcpy(out + 26, &biPlanes, 2);
+		memcpy(out + 28, &biBitCount, 2);
+		uint32_t biSizeImg = (uint32_t)img_size;
+		memcpy(out + 34, &biSizeImg, 4);
+		if (palette_entries > 0)
+		{
+			uint32_t biClr = (uint32_t)palette_entries;
 			memcpy(out + 46, &biClr, 4);
+		}
+		out_pixels = out + (size_t)offset;
+		return true;
+	}
+
+	static void unpackRowSamples(const unsigned char* row_data,
+	                             size_t row_bytes,
+	                             int width,
+	                             int components,
+	                             int bpc,
+	                             std::vector<unsigned int>& out_raw_samples)
+	{
+		const size_t total = (size_t)width * (size_t)components;
+		out_raw_samples.resize(total);
+		if (bpc == 8)
+		{
+			for (size_t i = 0; i < total; ++i)
+				out_raw_samples[i] = (i < row_bytes) ? row_data[i] : 0U;
+			return;
+		}
+		if (bpc == 16)
+		{
+			for (size_t i = 0; i < total; ++i)
+			{
+				size_t p = i * 2;
+				if (p + 1 < row_bytes)
+					out_raw_samples[i] = ((unsigned int)row_data[p] << 8U) | row_data[p + 1];
+				else
+					out_raw_samples[i] = 0U;
+			}
+			return;
+		}
+		const unsigned int mask = (1U << bpc) - 1U;
+		size_t bit_pos = 0;
+		for (size_t i = 0; i < total; ++i)
+		{
+			size_t byte_idx = bit_pos >> 3U;
+			unsigned int shift = 8U - (unsigned int)bpc - (unsigned int)(bit_pos & 7U);
+			out_raw_samples[i] = (byte_idx < row_bytes) ? ((row_data[byte_idx] >> shift) & mask) : 0U;
+			bit_pos += (size_t)bpc;
+		}
+	}
+
+	static void parseDecodeBounds(PDFReader::PDFDictionary* dict,
+	                              int components,
+	                              int max_sample,
+	                              PdfColorSpaceKind cs_kind,
+	                              std::vector<double>& dmin,
+	                              std::vector<double>& dmax)
+	{
+		dmin.assign((size_t)components, 0.0);
+		dmax.assign((size_t)components, (cs_kind == CS_INDEXED) ? (double)max_sample : 1.0);
+		if (!dict)
+			return;
+		PDFReader::PDFArray* dec = dict->getObjAsArray("Decode");
+		if (!dec)
+			return;
+		for (int c = 0; c < components; ++c)
+		{
+			size_t idx = (size_t)c * 2;
+			if (idx + 1 < dec->Size())
+			{
+				dmin[(size_t)c] = dec->getValAsDouble((unsigned long)idx, dmin[(size_t)c]);
+				dmax[(size_t)c] = dec->getValAsDouble((unsigned long)(idx + 1), dmax[(size_t)c]);
+			}
+		}
+	}
+
+	static unsigned char scaleDecodedSampleToByte(unsigned int raw_s, unsigned int max_s, double lo, double hi)
+	{
+		if (max_s == 0)
+			return 0;
+		double val = lo + ((double)raw_s / (double)max_s) * (hi - lo);
+		if (val < 0.0) val = 0.0;
+		if (val > 1.0) val = 1.0;
+		return static_cast<unsigned char>(val * 255.0 + 0.5);
+	}
+
+	static bool unpackImageToTopDownRgbOrGray(const std::vector<unsigned char>& pixels,
+	                                          int width,
+	                                          int height,
+	                                          int bpc,
+	                                          PDFReader::PDFDictionary* dict,
+	                                          const ResolvedColorSpace& cs,
+	                                          std::vector<unsigned char>& out_bytes,
+	                                          int& out_channels)
+	{
+		if (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16)
+			return false;
+		if (cs.components <= 0)
+			return false;
+
+		const uint64_t row_bits = (uint64_t)width * (uint64_t)cs.components * (uint64_t)bpc;
+		const size_t src_stride = (size_t)((row_bits + 7ULL) / 8ULL);
+		const unsigned int max_sample = (bpc == 16) ? 65535U : ((1U << bpc) - 1U);
+		std::vector<double> dmin, dmax;
+		parseDecodeBounds(dict, cs.components, (int)max_sample, cs.kind, dmin, dmax);
+
+		const bool is_color_output =
+			(cs.kind == CS_RGB || cs.kind == CS_CMYK ||
+			 (cs.kind == CS_INDEXED && (cs.base_kind == CS_RGB || cs.base_kind == CS_CMYK)));
+		out_channels = is_color_output ? 3 : 1;
+		const uint64_t total_pixels = (uint64_t)width * (uint64_t)height;
+		out_bytes.resize((size_t)(total_pixels * (uint64_t)out_channels));
+
+		std::vector<unsigned int> raw_row;
+		const size_t pixel_len = pixels.size();
+		for (int y = 0; y < height; ++y)
+		{
+			const size_t src_off = (size_t)y * src_stride;
+			const unsigned char* row_ptr = (src_off < pixel_len) ? &pixels[src_off] : NULL;
+			const size_t row_avail = (src_off < pixel_len) ? std::min(src_stride, pixel_len - src_off) : 0;
+			unpackRowSamples(row_ptr, row_avail, width, cs.components, bpc, raw_row);
+
+			unsigned char* dst = &out_bytes[(size_t)y * (size_t)width * (size_t)out_channels];
+			for (int x = 0; x < width; ++x)
+			{
+				const size_t sbase = (size_t)x * (size_t)cs.components;
+				if (cs.kind == CS_GRAY)
+				{
+					dst[x] = scaleDecodedSampleToByte(raw_row[sbase], max_sample, dmin[0], dmax[0]);
+				}
+				else if (cs.kind == CS_SEPARATION)
+				{
+					unsigned char tint = scaleDecodedSampleToByte(raw_row[sbase], max_sample, dmin[0], dmax[0]);
+					dst[x] = static_cast<unsigned char>(255U - tint);
+				}
+				else if (cs.kind == CS_DEVICEN)
+				{
+					unsigned char max_tint = 0;
+					for (int c = 0; c < cs.components; ++c)
+					{
+						unsigned char t = scaleDecodedSampleToByte(raw_row[sbase + c], max_sample, dmin[c], dmax[c]);
+						if (t > max_tint) max_tint = t;
+					}
+					dst[x] = static_cast<unsigned char>(255U - max_tint);
+				}
+				else if (cs.kind == CS_LAB)
+				{
+					unsigned char L = (bpc == 16)
+						? static_cast<unsigned char>(raw_row[sbase] >> 8U)
+						: static_cast<unsigned char>(raw_row[sbase] * 255U / (max_sample ? max_sample : 1U));
+					dst[x] = L;
+				}
+				else if (cs.kind == CS_RGB)
+				{
+					dst[x * 3 + 0] = scaleDecodedSampleToByte(raw_row[sbase + 0], max_sample, dmin[0], dmax[0]);
+					dst[x * 3 + 1] = scaleDecodedSampleToByte(raw_row[sbase + 1], max_sample, dmin[1], dmax[1]);
+					dst[x * 3 + 2] = scaleDecodedSampleToByte(raw_row[sbase + 2], max_sample, dmin[2], dmax[2]);
+				}
+				else if (cs.kind == CS_CMYK)
+				{
+					unsigned int c = scaleDecodedSampleToByte(raw_row[sbase + 0], max_sample, dmin[0], dmax[0]);
+					unsigned int m = scaleDecodedSampleToByte(raw_row[sbase + 1], max_sample, dmin[1], dmax[1]);
+					unsigned int yc = scaleDecodedSampleToByte(raw_row[sbase + 2], max_sample, dmin[2], dmax[2]);
+					unsigned int k = scaleDecodedSampleToByte(raw_row[sbase + 3], max_sample, dmin[3], dmax[3]);
+					dst[x * 3 + 0] = static_cast<unsigned char>((255U - c) * (255U - k) / 255U);
+					dst[x * 3 + 1] = static_cast<unsigned char>((255U - m) * (255U - k) / 255U);
+					dst[x * 3 + 2] = static_cast<unsigned char>((255U - yc) * (255U - k) / 255U);
+				}
+				else if (cs.kind == CS_INDEXED)
+				{
+					double mapped = dmin[0] + ((double)raw_row[sbase] / (double)(max_sample ? max_sample : 1U)) * (dmax[0] - dmin[0]);
+					int idx = (int)(mapped + 0.5);
+					if (idx < 0) idx = 0;
+					if (idx > cs.hival) idx = cs.hival;
+					const size_t poff = (size_t)idx * (size_t)cs.base_components;
+					if (cs.base_kind == CS_GRAY || cs.base_kind == CS_LAB)
+					{
+						dst[x] = (poff < cs.palette.size()) ? cs.palette[poff] : 0;
+					}
+					else if (cs.base_kind == CS_RGB)
+					{
+						dst[x * 3 + 0] = (poff + 0 < cs.palette.size()) ? cs.palette[poff + 0] : 0;
+						dst[x * 3 + 1] = (poff + 1 < cs.palette.size()) ? cs.palette[poff + 1] : 0;
+						dst[x * 3 + 2] = (poff + 2 < cs.palette.size()) ? cs.palette[poff + 2] : 0;
+					}
+					else if (cs.base_kind == CS_CMYK)
+					{
+						unsigned int c = (poff + 0 < cs.palette.size()) ? cs.palette[poff + 0] : 0;
+						unsigned int m = (poff + 1 < cs.palette.size()) ? cs.palette[poff + 1] : 0;
+						unsigned int yc = (poff + 2 < cs.palette.size()) ? cs.palette[poff + 2] : 0;
+						unsigned int k = (poff + 3 < cs.palette.size()) ? cs.palette[poff + 3] : 0;
+						dst[x * 3 + 0] = static_cast<unsigned char>((255U - c) * (255U - k) / 255U);
+						dst[x * 3 + 1] = static_cast<unsigned char>((255U - m) * (255U - k) / 255U);
+						dst[x * 3 + 2] = static_cast<unsigned char>((255U - yc) * (255U - k) / 255U);
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	static bool extractAlphaPlaneFromSMask(PDFReader::PDFStream* smask_stream,
+	                                       int expected_w,
+	                                       int expected_h,
+	                                       std::vector<unsigned char>& out_alpha)
+	{
+		if (!smask_stream || !smask_stream->m_dictionary)
+			return false;
+		int sw = (int)smask_stream->m_dictionary->getValAsInteger("Width", 0);
+		int sh = (int)smask_stream->m_dictionary->getValAsInteger("Height", 0);
+		if (sw != expected_w || sh != expected_h || sw <= 0 || sh <= 0)
+			return false;
+		std::vector<unsigned char> raw_smask;
+		std::string term_codec, last_filter;
+		if (!smask_stream->getDecodedImagePayload(raw_smask, term_codec, last_filter) || raw_smask.empty())
+			return false;
+		if (!term_codec.empty())
+			return false;
+
+		int sbpc = (int)smask_stream->m_dictionary->getValAsInteger(
+			"BitsPerComponent", (last_filter == "CCITTFaxDecode" || last_filter == "JBIG2Decode") ? 1 : 8);
+		ResolvedColorSpace smask_cs;
+		smask_cs.kind = CS_GRAY;
+		smask_cs.components = 1;
+		int ch = 0;
+		if (!unpackImageToTopDownRgbOrGray(raw_smask, sw, sh, sbpc, smask_stream->m_dictionary, smask_cs, out_alpha, ch))
+			return false;
+		return ch == 1 && out_alpha.size() == (size_t)sw * (size_t)sh;
+	}
+
+	static bool createBMP(const std::vector<unsigned char>& pixels,
+	                      int width,
+	                      int height,
+	                      int bpc,
+	                      PDFReader::PDFDictionary* dict,
+	                      std::vector<char>& out_bmp,
+	                      PDFReader::PDFStream* smask_stream = NULL)
+	{
+		if (width <= 0 || height <= 0 || width > 32768 || height > 32768 || pixels.empty())
+			return false;
+		const uint64_t total_pixels = (uint64_t)width * (uint64_t)height;
+		if (total_pixels > 64ULL * 1024ULL * 1024ULL)
+			return false;
+
+		const bool is_mask = dict ? dict->getValAsBoolean("ImageMask", false) : false;
+		ResolvedColorSpace cs;
+		bool has_cs = (!is_mask && dict && (*dict)["ColorSpace"])
+			? resolveColorSpace((*dict)["ColorSpace"], cs)
+			: false;
+
+		std::vector<unsigned char> alpha_plane;
+		const bool has_smask = (!is_mask && smask_stream != NULL &&
+		                        extractAlphaPlaneFromSMask(smask_stream, width, height, alpha_plane));
+
+		// Fast path: 1-bit monochrome / ImageMask without SMask (non-indexed)
+		if (!has_smask && (is_mask || (bpc == 1 && (!has_cs || cs.kind == CS_GRAY))))
+		{
+			size_t src_stride = (size_t)(width + 7) / 8;
+			size_t dst_stride = (((size_t)width + 31) / 32) * 4;
+			size_t pad = dst_stride - src_stride;
+			unsigned char* dst = NULL;
+			if (!writeBmpHeader(out_bmp, width, height, 1, 2, dst_stride, dst))
+				return false;
 
 			bool inverted = false;
 			if (dict)
@@ -8113,28 +9015,35 @@ struct PDFParser::Implementation
 				PDFReader::PDFArray* decode_arr = dict->getObjAsArray("Decode");
 				if (decode_arr && decode_arr->Size() >= 2)
 				{
-					PDFReader::PDFNumericInteger* v0 = decode_arr->getObjAsNumericInteger(0);
-					if (v0 && (*v0)() == 1)
+					double v0 = decode_arr->getValAsDouble(0, 0.0);
+					if (v0 >= 0.5)
 						inverted = true;
 				}
 			}
+			unsigned char* pal = reinterpret_cast<unsigned char*>(&out_bmp[0]) + 54;
 			if (!inverted)
 			{
-				out[54] = 0; out[55] = 0; out[56] = 0; out[57] = 0;
-				out[58] = 255; out[59] = 255; out[60] = 255; out[61] = 0;
+				pal[0] = 0; pal[1] = 0; pal[2] = 0; pal[3] = 0;
+				pal[4] = 255; pal[5] = 255; pal[6] = 255; pal[7] = 0;
 			}
 			else
 			{
-				out[54] = 255; out[55] = 255; out[56] = 255; out[57] = 0;
-				out[58] = 0; out[59] = 0; out[60] = 0; out[61] = 0;
+				pal[0] = 255; pal[1] = 255; pal[2] = 255; pal[3] = 0;
+				pal[4] = 0; pal[5] = 0; pal[6] = 0; pal[7] = 0;
 			}
 
-			unsigned char* dst = out + offset;
+			size_t pixel_len = pixels.size();
 			for (int y = height - 1; y >= 0; --y)
 			{
 				size_t src_offset = (size_t)y * src_stride;
 				if (src_offset + src_stride <= pixel_len)
 					memcpy(dst, &pixels[src_offset], src_stride);
+				else if (src_offset < pixel_len)
+				{
+					size_t avail = pixel_len - src_offset;
+					memcpy(dst, &pixels[src_offset], avail);
+					memset(dst + avail, 0, src_stride - avail);
+				}
 				else
 					memset(dst, 0, src_stride);
 				dst += src_stride;
@@ -8146,116 +9055,85 @@ struct PDFParser::Implementation
 			}
 			return true;
 		}
-		else if (pixel_len >= total_pixels * 3 && (pixel_len < total_pixels * 4 || total_pixels * 3 == pixel_len))
+
+		// Length-based heuristic fallback when ColorSpace metadata is missing or unrecognized
+		if (!has_cs)
 		{
-			size_t dst_stride = ((width * 3 + 3) / 4) * 4;
-			size_t pad = dst_stride - width * 3;
-			size_t img_size = dst_stride * height;
-			size_t offset = 14 + 40;
-			size_t file_size = offset + img_size;
-
-			out_bmp.resize(file_size);
-			unsigned char* out = (unsigned char*)&out_bmp[0];
-
-			out[0] = 'B'; out[1] = 'M';
-			uint32_t fs = (uint32_t)file_size;
-			memcpy(out + 2, &fs, 4);
-			out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0;
-			uint32_t off = (uint32_t)offset;
-			memcpy(out + 10, &off, 4);
-
-			memset(out + 14, 0, 40);
-			uint32_t biSize = 40;
-			memcpy(out + 14, &biSize, 4);
-			int32_t biW = width, biH = height;
-			memcpy(out + 18, &biW, 4);
-			memcpy(out + 22, &biH, 4);
-			uint16_t biPlanes = 1, biBitCount = 24;
-			memcpy(out + 26, &biPlanes, 2);
-			memcpy(out + 28, &biBitCount, 2);
-			uint32_t biSizeImg = (uint32_t)img_size;
-			memcpy(out + 34, &biSizeImg, 4);
-
-			unsigned char* dst = out + offset;
-			for (int y = height - 1; y >= 0; --y)
+			size_t pixel_len = pixels.size();
+			if (pixel_len == ((size_t)(width + 7) / 8) * (size_t)height)
 			{
-				size_t row_start = (size_t)y * width * 3;
-				for (int x = 0; x < width; ++x)
+				cs.kind = CS_GRAY;
+				cs.components = 1;
+				bpc = 1;
+			}
+			else if (pixel_len >= total_pixels * 3 && (pixel_len < total_pixels * 4 || total_pixels * 3 == pixel_len))
+			{
+				cs.kind = CS_RGB;
+				cs.components = 3;
+			}
+			else if (pixel_len >= total_pixels * 4)
+			{
+				cs.kind = CS_CMYK;
+				cs.components = 4;
+			}
+			else
+			{
+				cs.kind = CS_GRAY;
+				cs.components = 1;
+			}
+		}
+
+		std::vector<unsigned char> top_down;
+		int channels = 0;
+		if (!unpackImageToTopDownRgbOrGray(pixels, width, height, bpc, dict, cs, top_down, channels))
+			return false;
+
+		// Composite over solid white when an alpha SMask is present
+		if (has_smask)
+		{
+			if (channels == 1)
+			{
+				std::vector<unsigned char> rgb((size_t)total_pixels * 3);
+				for (size_t i = 0; i < (size_t)total_pixels; ++i)
 				{
-					size_t p = row_start + x * 3;
-					if (p + 2 < pixel_len)
-					{
-						*dst++ = pixels[p + 2];
-						*dst++ = pixels[p + 1];
-						*dst++ = pixels[p + 0];
-					}
-					else
-					{
-						*dst++ = 0; *dst++ = 0; *dst++ = 0;
-					}
+					unsigned int fg = top_down[i];
+					unsigned int a = alpha_plane[i];
+					unsigned char v = static_cast<unsigned char>((fg * a + 255U * (255U - a) + 127U) / 255U);
+					rgb[i * 3 + 0] = v;
+					rgb[i * 3 + 1] = v;
+					rgb[i * 3 + 2] = v;
 				}
-				if (pad > 0)
+				top_down.swap(rgb);
+				channels = 3;
+			}
+			else if (channels == 3)
+			{
+				for (size_t i = 0; i < (size_t)total_pixels; ++i)
 				{
-					memset(dst, 0, pad);
-					dst += pad;
+					unsigned int a = alpha_plane[i];
+					unsigned int inv = 255U - a;
+					top_down[i * 3 + 0] = static_cast<unsigned char>((top_down[i * 3 + 0] * a + 255U * inv + 127U) / 255U);
+					top_down[i * 3 + 1] = static_cast<unsigned char>((top_down[i * 3 + 1] * a + 255U * inv + 127U) / 255U);
+					top_down[i * 3 + 2] = static_cast<unsigned char>((top_down[i * 3 + 2] * a + 255U * inv + 127U) / 255U);
 				}
 			}
-			return true;
 		}
-		else if (pixel_len >= total_pixels * 4)
+
+		if (channels == 3)
 		{
-			size_t dst_stride = ((width * 3 + 3) / 4) * 4;
-			size_t pad = dst_stride - width * 3;
-			size_t img_size = dst_stride * height;
-			size_t offset = 14 + 40;
-			size_t file_size = offset + img_size;
-
-			out_bmp.resize(file_size);
-			unsigned char* out = (unsigned char*)&out_bmp[0];
-
-			out[0] = 'B'; out[1] = 'M';
-			uint32_t fs = (uint32_t)file_size;
-			memcpy(out + 2, &fs, 4);
-			out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0;
-			uint32_t off = (uint32_t)offset;
-			memcpy(out + 10, &off, 4);
-
-			memset(out + 14, 0, 40);
-			uint32_t biSize = 40;
-			memcpy(out + 14, &biSize, 4);
-			int32_t biW = width, biH = height;
-			memcpy(out + 18, &biW, 4);
-			memcpy(out + 22, &biH, 4);
-			uint16_t biPlanes = 1, biBitCount = 24;
-			memcpy(out + 26, &biPlanes, 2);
-			memcpy(out + 28, &biBitCount, 2);
-			uint32_t biSizeImg = (uint32_t)img_size;
-			memcpy(out + 34, &biSizeImg, 4);
-
-			unsigned char* dst = out + offset;
+			size_t dst_stride = (((size_t)width * 3 + 3) / 4) * 4;
+			size_t pad = dst_stride - (size_t)width * 3;
+			unsigned char* dst = NULL;
+			if (!writeBmpHeader(out_bmp, width, height, 24, 0, dst_stride, dst))
+				return false;
 			for (int y = height - 1; y >= 0; --y)
 			{
-				size_t row_start = (size_t)y * width * 4;
+				const unsigned char* src = &top_down[(size_t)y * (size_t)width * 3];
 				for (int x = 0; x < width; ++x)
 				{
-					size_t p = row_start + x * 4;
-					if (p + 3 < pixel_len)
-					{
-						unsigned int c = pixels[p + 0];
-						unsigned int m = pixels[p + 1];
-						unsigned int y_c = pixels[p + 2];
-						unsigned int k = pixels[p + 3];
-						unsigned char r = (unsigned char)((255 - c) * (255 - k) / 255);
-						unsigned char g = (unsigned char)((255 - m) * (255 - k) / 255);
-						unsigned char b = (unsigned char)((255 - y_c) * (255 - k) / 255);
-						*dst++ = b;
-						*dst++ = g;
-						*dst++ = r;
-					}
-					else
-					{
-						*dst++ = 0; *dst++ = 0; *dst++ = 0;
-					}
+					*dst++ = src[x * 3 + 2];
+					*dst++ = src[x * 3 + 1];
+					*dst++ = src[x * 3 + 0];
 				}
 				if (pad > 0)
 				{
@@ -8267,37 +9145,12 @@ struct PDFParser::Implementation
 		}
 		else
 		{
-			size_t dst_stride = ((width + 3) / 4) * 4;
-			size_t pad = dst_stride - width;
-			size_t img_size = dst_stride * height;
-			size_t offset = 14 + 40 + 1024;
-			size_t file_size = offset + img_size;
-
-			out_bmp.resize(file_size);
-			unsigned char* out = (unsigned char*)&out_bmp[0];
-
-			out[0] = 'B'; out[1] = 'M';
-			uint32_t fs = (uint32_t)file_size;
-			memcpy(out + 2, &fs, 4);
-			out[6] = 0; out[7] = 0; out[8] = 0; out[9] = 0;
-			uint32_t off = (uint32_t)offset;
-			memcpy(out + 10, &off, 4);
-
-			memset(out + 14, 0, 40);
-			uint32_t biSize = 40;
-			memcpy(out + 14, &biSize, 4);
-			int32_t biW = width, biH = height;
-			memcpy(out + 18, &biW, 4);
-			memcpy(out + 22, &biH, 4);
-			uint16_t biPlanes = 1, biBitCount = 8;
-			memcpy(out + 26, &biPlanes, 2);
-			memcpy(out + 28, &biBitCount, 2);
-			uint32_t biSizeImg = (uint32_t)img_size;
-			memcpy(out + 34, &biSizeImg, 4);
-			uint32_t biClr = 256;
-			memcpy(out + 46, &biClr, 4);
-
-			unsigned char* pal = out + 54;
+			size_t dst_stride = (((size_t)width + 3) / 4) * 4;
+			size_t pad = dst_stride - (size_t)width;
+			unsigned char* dst = NULL;
+			if (!writeBmpHeader(out_bmp, width, height, 8, 256, dst_stride, dst))
+				return false;
+			unsigned char* pal = reinterpret_cast<unsigned char*>(&out_bmp[0]) + 54;
 			for (int i = 0; i < 256; ++i)
 			{
 				pal[i * 4 + 0] = (unsigned char)i;
@@ -8305,21 +9158,10 @@ struct PDFParser::Implementation
 				pal[i * 4 + 2] = (unsigned char)i;
 				pal[i * 4 + 3] = 0;
 			}
-
-			unsigned char* dst = out + offset;
 			for (int y = height - 1; y >= 0; --y)
 			{
-				size_t src_offset = (size_t)y * width;
-				if (src_offset + width <= pixel_len)
-					memcpy(dst, &pixels[src_offset], width);
-				else if (src_offset < pixel_len)
-				{
-					size_t avail = pixel_len - src_offset;
-					memcpy(dst, &pixels[src_offset], avail);
-					memset(dst + avail, 0, width - avail);
-				}
-				else
-					memset(dst, 0, width);
+				const unsigned char* src = &top_down[(size_t)y * (size_t)width];
+				memcpy(dst, src, (size_t)width);
 				dst += width;
 				if (pad > 0)
 				{
@@ -8331,6 +9173,46 @@ struct PDFParser::Implementation
 		}
 	}
 
+	static bool extractImageFromDecodedPayload(PDFReader::PDFDictionary* dict,
+	                                           const std::vector<unsigned char>& decoded_payload,
+	                                           const std::string& terminal_codec,
+	                                           const std::string& last_pixel_filter,
+	                                           const std::string& base_name,
+	                                           std::vector<char>& out_image_data,
+	                                           std::string& out_image_name)
+	{
+		if (!dict || decoded_payload.empty())
+			return false;
+		if (terminal_codec == "DCTDecode")
+		{
+			out_image_data.assign(reinterpret_cast<const char*>(decoded_payload.data()),
+			                      reinterpret_cast<const char*>(decoded_payload.data()) + decoded_payload.size());
+			out_image_name = base_name + ".jpg";
+			return !out_image_data.empty();
+		}
+		if (terminal_codec == "JPXDecode")
+		{
+			out_image_data.assign(reinterpret_cast<const char*>(decoded_payload.data()),
+			                      reinterpret_cast<const char*>(decoded_payload.data()) + decoded_payload.size());
+			out_image_name = base_name + ".jp2";
+			return !out_image_data.empty();
+		}
+
+		int width = (int)dict->getValAsInteger("Width", 0);
+		int height = (int)dict->getValAsInteger("Height", 0);
+		bool is_mask = dict->getValAsBoolean("ImageMask", false);
+		int default_bpc = (is_mask || last_pixel_filter == "CCITTFaxDecode" || last_pixel_filter == "JBIG2Decode") ? 1 : 8;
+		int bpc = (int)dict->getValAsInteger("BitsPerComponent", default_bpc);
+		PDFReader::PDFStream* smask = is_mask ? NULL : dict->getObjAsStream("SMask");
+
+		if (createBMP(decoded_payload, width, height, bpc, dict, out_image_data, smask))
+		{
+			out_image_name = base_name + ".bmp";
+			return true;
+		}
+		return false;
+	}
+
 	bool extractXObjectImage(PDFReader::PDFStream* stream, const std::string& xobject_name, std::vector<char>& out_image_data, std::string& out_image_name)
 	{
 		if (!stream || !stream->m_dictionary)
@@ -8339,35 +9221,14 @@ struct PDFParser::Implementation
 		if (!subtype || (*subtype)() != "Image")
 			return false;
 
-		std::string filter = stream->getFilterName();
-		if (filter == "DCTDecode")
-		{
-			stream->getRawData(out_image_data);
-			out_image_name = xobject_name + ".jpg";
-			return !out_image_data.empty();
-		}
-		if (filter == "JPXDecode")
-		{
-			stream->getRawData(out_image_data);
-			out_image_name = xobject_name + ".jp2";
-			return !out_image_data.empty();
-		}
-
-		std::vector<unsigned char> decompressed_pixels;
-		if (!stream->getDecodedStreamBytes(decompressed_pixels) || decompressed_pixels.empty())
+		std::vector<unsigned char> payload;
+		std::string terminal_codec;
+		std::string last_pixel_filter;
+		if (!stream->getDecodedImagePayload(payload, terminal_codec, last_pixel_filter) || payload.empty())
 			return false;
 
-		int width = stream->m_dictionary->getValAsInteger("Width", 0);
-		int height = stream->m_dictionary->getValAsInteger("Height", 0);
-		bool is_mask = stream->m_dictionary->getValAsBoolean("ImageMask", false);
-		int bpc = stream->m_dictionary->getValAsInteger("BitsPerComponent", (is_mask || filter == "CCITTFaxDecode" || filter == "JBIG2Decode") ? 1 : 8);
-
-		if (createBMP(decompressed_pixels, width, height, bpc, stream->m_dictionary, out_image_data))
-		{
-			out_image_name = xobject_name + ".bmp";
-			return true;
-		}
-		return false;
+		return extractImageFromDecodedPayload(stream->m_dictionary, payload, terminal_codec, last_pixel_filter,
+		                                      xobject_name, out_image_data, out_image_name);
 	}
 
 	void loadFontsFromDictionary(PDFReader::PDFDictionary* fonts_dictionary, PDFContent::FontsByNames* fonts_for_page)
@@ -9274,7 +10135,13 @@ struct PDFParser::Implementation
 		parseEmbeddedFilesTree(embedded_files, text, visited);
 	}
 
-	void parseAnnotations(PDFReader::PDFDictionary* page_obj, std::string& text, int depth = 0)
+	void parseAnnotations(PDFReader::PDFDictionary* page_obj,
+	                      PDFContent::FontsByNames* fonts_for_page,
+	                      PDFReader::PDFDictionary* page_resources,
+	                      size_t page_index,
+	                      std::set<size_t>& visited_ap_objs,
+	                      std::string& text,
+	                      int depth = 0)
 	{
 		if (!page_obj || depth >= 5)
 			return;
@@ -9289,33 +10156,122 @@ struct PDFParser::Implementation
 				continue;
 
 			std::string subtype = annot_dict->getValAsString("Subtype", "");
-			if (subtype == "Popup" || subtype == "Widget")
+			if (subtype == "Popup")
 				continue;
 
-			std::string author = decode_pdf_string(annot_dict->getObjAsString("T"));
-			std::string subject = decode_pdf_string(annot_dict->getObjAsString("Subj"));
-			std::string contents = decode_pdf_string(annot_dict->getObjAsString("Contents"));
-
-			std::string comment_header = "Comment";
-			if (!author.empty() && !subject.empty())
-				comment_header += " [" + author + "] (" + subject + ")";
-			else if (!author.empty())
-				comment_header += " [" + author + "]";
-			else if (!subject.empty())
-				comment_header += " (" + subject + ")";
-
-			if (!contents.empty())
-				text += "\n" + comment_header + ": " + contents + "\n";
-			else if (!author.empty() || !subject.empty())
-				text += "\n" + comment_header + "\n";
-
-			if (subtype == "FileAttachment")
+			if (subtype != "Widget")
 			{
-				PDFReader::PDFDictionary* fs_dict = annot_dict->getObjAsDictionary("FS");
-				if (fs_dict)
-					extractFilespecAttachment(fs_dict, subject, text);
+				std::string author = decode_pdf_string(annot_dict->getObjAsString("T"));
+				std::string subject = decode_pdf_string(annot_dict->getObjAsString("Subj"));
+				std::string contents = decode_pdf_string(annot_dict->getObjAsString("Contents"));
+
+				std::string comment_header = "Comment";
+				if (!author.empty() && !subject.empty())
+					comment_header += " [" + author + "] (" + subject + ")";
+				else if (!author.empty())
+					comment_header += " [" + author + "]";
+				else if (!subject.empty())
+					comment_header += " (" + subject + ")";
+
+				if (!contents.empty())
+					text += "\n" + comment_header + ": " + contents + "\n";
+				else if (!author.empty() || !subject.empty())
+					text += "\n" + comment_header + "\n";
+
+				if (subtype == "FileAttachment")
+				{
+					PDFReader::PDFDictionary* fs_dict = annot_dict->getObjAsDictionary("FS");
+					if (fs_dict)
+						extractFilespecAttachment(fs_dict, subject, text);
+				}
+			}
+
+			if (m_image_callback)
+			{
+				PDFReader::PDFDictionary* ap_dict = annot_dict->getObjAsDictionary("AP");
+				if (ap_dict)
+				{
+					PDFReader::PDFStream* ap_stream = ap_dict->getObjAsStream("N");
+					if (!ap_stream)
+					{
+						PDFReader::PDFDictionary* n_states = ap_dict->getObjAsDictionary("N");
+						if (n_states)
+						{
+							std::string as_name = annot_dict->getValAsString("AS", "");
+							if (!as_name.empty())
+								ap_stream = n_states->getObjAsStream(as_name);
+							if (!ap_stream)
+							{
+								for (std::map<std::string, PDFReader::PDFObject*>::iterator sit = n_states->m_objects.begin();
+								     sit != n_states->m_objects.end(); ++sit)
+								{
+									ap_stream = n_states->getObjAsStream(sit->first);
+									if (ap_stream)
+										break;
+								}
+							}
+						}
+					}
+					if (ap_stream && (ap_stream->m_obj_num == 0 || visited_ap_objs.insert(ap_stream->m_obj_num).second))
+					{
+						PDFContent::PageText ap_page_text;
+						PDFReader::PDFDictionary* ap_res = ap_stream->m_dictionary
+							? ap_stream->m_dictionary->getObjAsDictionary("Resources")
+							: NULL;
+						if (!ap_res)
+							ap_res = page_resources;
+						std::set<std::string> ap_processed_images;
+						PDFContent::FontsByNames empty_fonts;
+						PDFContent::FontsByNames* ap_fonts = fonts_for_page ? fonts_for_page : &empty_fonts;
+						parseSingleContentStream(ap_stream, ap_fonts, ap_page_text, ap_res, page_index, ap_processed_images, 0);
+						std::string ap_extracted;
+						ap_page_text.getText(ap_extracted);
+						if (!ap_extracted.empty())
+							text += "\n" + ap_extracted + "\n";
+					}
+				}
 			}
 		}
+	}
+
+	bool isLikelyDualLayerOcrBackground(const PDFContent::PageText& page_text,
+	                                    size_t page_index,
+	                                    double ctm_w,
+	                                    double ctm_h) const
+	{
+		if (page_index >= m_pdf_content.m_pages.size())
+			return false;
+		double page_w = 612.0, page_h = 792.0;
+		PDFReader::PDFArray* media_box = m_pdf_content.m_pages[page_index]->getObjAsArray("MediaBox");
+		if (media_box && media_box->Size() >= 4)
+		{
+			page_w = std::abs(media_box->getValAsDouble(2, 612.0) - media_box->getValAsDouble(0, 0.0));
+			page_h = std::abs(media_box->getValAsDouble(3, 792.0) - media_box->getValAsDouble(1, 0.0));
+		}
+		if (ctm_w < page_w * 0.85 || ctm_h < page_h * 0.85)
+			return false;
+
+		size_t non_ws_chars = 0;
+		double min_y = 1e9;
+		double max_y = -1e9;
+		for (std::multiset<PDFContent::PageText::TextElement>::const_iterator it = page_text.m_text_elements.begin();
+		     it != page_text.m_text_elements.end(); ++it)
+		{
+			size_t elem_non_ws = 0;
+			for (size_t k = 0; k < it->m_text.size(); ++k)
+			{
+				unsigned char ch = static_cast<unsigned char>(it->m_text[k]);
+				if (ch > ' ')
+					++elem_non_ws;
+			}
+			if (elem_non_ws > 0)
+			{
+				non_ws_chars += elem_non_ws;
+				if (it->m_y < min_y) min_y = it->m_y;
+				if (it->m_y > max_y) max_y = it->m_y;
+			}
+		}
+		return non_ws_chars >= 40 && max_y > min_y && (max_y - min_y) >= page_h * 0.25;
 	}
 
 	void parseSingleContentStream(PDFReader::PDFStream* page_content,
@@ -9556,21 +10512,7 @@ struct PDFParser::Implementation
 													double ctm_h = std::sqrt(page_text.m_current_state.m_ctm[2] * page_text.m_current_state.m_ctm[2] +
 													                         page_text.m_current_state.m_ctm[3] * page_text.m_current_state.m_ctm[3]);
 
-													bool is_dual_layer_background = false;
-													if (page_text.m_text_elements.size() > 10)
-													{
-														double page_w = 612.0, page_h = 792.0;
-														PDFReader::PDFArray* media_box = m_pdf_content.m_pages[page_index]->getObjAsArray("MediaBox");
-														if (media_box && media_box->Size() >= 4)
-														{
-															page_w = std::abs(media_box->getValAsDouble(2, 612.0) - media_box->getValAsDouble(0, 0.0));
-															page_h = std::abs(media_box->getValAsDouble(3, 792.0) - media_box->getValAsDouble(1, 0.0));
-														}
-														if (ctm_w >= page_w * 0.85 && ctm_h >= page_h * 0.85)
-															is_dual_layer_background = true;
-													}
-
-													if (!is_dual_layer_background)
+													if (!isLikelyDualLayerOcrBackground(page_text, page_index, ctm_w, ctm_h))
 													{
 														std::string ocr_text = m_image_callback(img_filename, img_bytes.data(), img_bytes.size(), m_image_user_data);
 														if (!ocr_text.empty())
@@ -9585,6 +10527,40 @@ struct PDFParser::Implementation
 								}
 							}
 							last_name.clear();
+							break;
+						}
+						case PDFReader::BI:
+						{
+							PDFReader::PDFDictionary inline_dict;
+							std::vector<unsigned char> inline_raw;
+							if (iterator.consumeInlineImage(inline_dict, inline_raw) && m_image_callback)
+							{
+								std::vector<unsigned char> payload;
+								std::string terminal_codec, last_pixel_filter;
+								if (PDFReader::PDFStream::decodeFilterPipeline(&inline_dict, inline_raw, payload, true,
+								                                             &terminal_codec, &last_pixel_filter) &&
+								    !payload.empty())
+								{
+									std::vector<char> img_bytes;
+									std::string img_filename;
+									if (extractImageFromDecodedPayload(&inline_dict, payload, terminal_codec, last_pixel_filter,
+									                                   "inline_" + uint_to_string(page_index), img_bytes, img_filename))
+									{
+										double ctm_x = page_text.m_current_state.m_ctm[4];
+										double ctm_y = page_text.m_current_state.m_ctm[5];
+										double ctm_w = std::sqrt(page_text.m_current_state.m_ctm[0] * page_text.m_current_state.m_ctm[0] +
+										                         page_text.m_current_state.m_ctm[1] * page_text.m_current_state.m_ctm[1]);
+										double ctm_h = std::sqrt(page_text.m_current_state.m_ctm[2] * page_text.m_current_state.m_ctm[2] +
+										                         page_text.m_current_state.m_ctm[3] * page_text.m_current_state.m_ctm[3]);
+										if (!isLikelyDualLayerOcrBackground(page_text, page_index, ctm_w, ctm_h))
+										{
+											std::string ocr_text = m_image_callback(img_filename, img_bytes.data(), img_bytes.size(), m_image_user_data);
+											if (!ocr_text.empty())
+												page_text.addImageText(ctm_x, ctm_y, ctm_w, ctm_h, ocr_text);
+										}
+									}
+								}
+							}
 							break;
 						}
 					}
@@ -10066,7 +11042,11 @@ struct PDFParser::Implementation
 						}
 					}
 					page_text.getText(text);
-					parseAnnotations(page_obj, text);
+					std::set<size_t> visited_ap_objs;
+					PDFReader::PDFDictionary* page_res = m_pdf_content.m_pages_resources[i];
+					if (!page_res)
+						page_res = page_obj->getObjAsDictionary("Resources");
+					parseAnnotations(page_obj, &m_pdf_content.m_fonts_for_pages[i], page_res, i, visited_ap_objs, text);
 					text += "\n\n";
 				}
 				catch (doctotextex::CustomException& ex)

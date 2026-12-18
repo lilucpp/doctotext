@@ -452,6 +452,102 @@ void TestRealPPOCRv6AndCApiIntegration() {
         doctotext_free_extractor_params(params);
     }
 
+    // 3b. PDF ISO 32000-1 image edge cases (chained filters, short names, Predictor 15, Indexed 4-bit, CMYK+SMask, Inline BI/ID/EI, Stamp /AP, JPX)
+    {
+        struct PdfOcrCase {
+            const char* rel_path;
+            const char* expected_1;
+            const char* expected_2;
+        };
+        const PdfOcrCase cases[] = {
+            {"tests/testPDF_edge_flate_dct.pdf", "FLATE DCT", nullptr},
+            {"tests/testPDF_edge_a85_fl_dct_short.pdf", "A85 FL DCT", nullptr},
+            {"tests/testPDF_edge_rle_gray.pdf", "RLE GRAY", nullptr},
+            {"tests/testPDF_edge_predictor15_rgb.pdf", "PREDICTOR 15", nullptr},
+            {"tests/testPDF_edge_indexed_4bit.pdf", "INDEXED 4BIT", nullptr},
+            {"tests/testPDF_edge_cmyk_smask.pdf", "CMYK SMASK", nullptr},
+            {"tests/testPDF_edge_inline_a85_dct.pdf", "INLINE BI ID", nullptr},
+            {"tests/testPDF_edge_inline_raw_and_flate.pdf", "RAW EI COLLIDE", "FLATE INLINE"},
+            {"tests/testPDF_edge_annot_and_header_scan.pdf", "HEADER SCAN KEEP", "STAMP AP SEAL"},
+        };
+        for (const auto& tc : cases) {
+            auto* params = doctotext_create_extractor_params();
+            doctotext_extractor_params_set_image_parser_callback(params, cb, &ctx);
+            doctotext_extractor_params_set_parse_document_images(params, 1);
+            doctotext_extractor_params_set_parse_embedded_files(params, 1);
+
+            DocToTextException* exc = nullptr;
+            auto* data = doctotext_process_file(TestAsset(tc.rel_path).c_str(), params, &exc);
+            EXPECT_TRUE(data != nullptr);
+            if (data) {
+                const char* raw_txt = doctotext_extracted_data_get_text(data);
+                const std::string txt = raw_txt ? raw_txt : "";
+                if (txt.find(tc.expected_1) == std::string::npos) {
+                    std::cerr << "[FAIL] " << tc.rel_path << " missing '" << tc.expected_1 << "' got: " << txt << "\n";
+                }
+                EXPECT_TRUE(txt.find(tc.expected_1) != std::string::npos);
+                if (tc.expected_2) {
+                    if (txt.find(tc.expected_2) == std::string::npos) {
+                        std::cerr << "[FAIL] " << tc.rel_path << " missing '" << tc.expected_2 << "' got: " << txt << "\n";
+                    }
+                    EXPECT_TRUE(txt.find(tc.expected_2) != std::string::npos);
+                }
+                doctotext_free_extracted_data(data);
+            }
+            if (exc) doctotext_free_exception(exc);
+            doctotext_free_extractor_params(params);
+        }
+
+        // Verify chained [/FlateDecode /JPXDecode] delivers raw .jp2 payload via C API callback
+        struct JpxCtx {
+            int hits = 0;
+            std::string name;
+            std::vector<uint8_t> bytes;
+        } jpx_ctx;
+        auto jpx_cb = [](const char* name, const char* buf, size_t size, void* ud) -> const char* {
+            auto* jc = static_cast<JpxCtx*>(ud);
+            ++jc->hits;
+            jc->name = name ? name : "";
+            if (buf && size > 0) {
+                jc->bytes.assign(reinterpret_cast<const uint8_t*>(buf), reinterpret_cast<const uint8_t*>(buf) + size);
+            }
+            return "[JP2_OK]";
+        };
+        auto* params = doctotext_create_extractor_params();
+        doctotext_extractor_params_set_image_parser_callback(params, jpx_cb, &jpx_ctx);
+        doctotext_extractor_params_set_parse_document_images(params, 1);
+        auto* data = doctotext_process_file(TestAsset("tests/testPDF_edge_flate_jpx.pdf").c_str(), params, nullptr);
+        EXPECT_TRUE(data != nullptr);
+        EXPECT_EQ(jpx_ctx.hits, 1);
+        EXPECT_TRUE(jpx_ctx.name.size() >= 4 && jpx_ctx.name.substr(jpx_ctx.name.size() - 4) == ".jp2");
+        const uint8_t jp2_sig[12] = {0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A};
+        EXPECT_TRUE(jpx_ctx.bytes.size() >= sizeof(jp2_sig) &&
+                    std::memcmp(jpx_ctx.bytes.data(), jp2_sig, sizeof(jp2_sig)) == 0);
+        if (data) {
+            const char* txt = doctotext_extracted_data_get_text(data);
+            EXPECT_TRUE(txt != nullptr && std::string(txt).find("[JP2_OK]") != std::string::npos);
+            doctotext_free_extracted_data(data);
+        }
+        doctotext_free_extractor_params(params);
+
+        // Verify genuine dual-layer OCR PDF skips background image OCR while keeping body text
+        {
+            auto* dparams = doctotext_create_extractor_params();
+            doctotext_extractor_params_set_image_parser_callback(dparams, cb, &ctx);
+            doctotext_extractor_params_set_parse_document_images(dparams, 1);
+            auto* ddata = doctotext_process_file(TestAsset("tests/testPDF_edge_dual_layer_skip.pdf").c_str(), dparams, nullptr);
+            EXPECT_TRUE(ddata != nullptr);
+            if (ddata) {
+                const char* raw_txt = doctotext_extracted_data_get_text(ddata);
+                const std::string dtxt = raw_txt ? raw_txt : "";
+                EXPECT_TRUE(dtxt.find("DUALLAYERBODYLINE0ABCDEFGH") != std::string::npos);
+                EXPECT_TRUE(dtxt.find("HEADER SCAN KEEP") == std::string::npos);
+                doctotext_free_extracted_data(ddata);
+            }
+            doctotext_free_extractor_params(dparams);
+        }
+    }
+
     // 4. Embedded DOCX: with doc images enabled vs disabled
     std::string docx_with_img;
     std::string docx_no_img;
