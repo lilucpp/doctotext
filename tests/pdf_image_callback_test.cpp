@@ -82,10 +82,13 @@ namespace
 		if (state->expected_ext == ".jp2")
 		{
 			const unsigned char jp2_sig[12] = {0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A};
+			const unsigned char j2k_sig[4] = {0xFF, 0x4F, 0xFF, 0x51};
 			const unsigned char* buf = reinterpret_cast<const unsigned char*>(image_buffer);
-			if (!buf || image_size < sizeof(jp2_sig) || memcmp(buf, jp2_sig, sizeof(jp2_sig)) != 0)
+			const bool is_jp2 = (buf && image_size >= sizeof(jp2_sig) && memcmp(buf, jp2_sig, sizeof(jp2_sig)) == 0);
+			const bool is_j2k = (buf && image_size >= sizeof(j2k_sig) && memcmp(buf, j2k_sig, sizeof(j2k_sig)) == 0);
+			if (!is_jp2 && !is_j2k)
 			{
-				state->error = "Missing JP2 box signature";
+				state->error = "Missing JP2 or J2K signature";
 				return "";
 			}
 			state->valid_img = true;
@@ -280,7 +283,9 @@ int main()
 		return 1;
 	if (!run_case("testPDF_edge_annot_and_header_scan.pdf", 0, 0, "H0", 0, ".jpg", 2))
 		return 1;
-	if (!run_case("testPDF_edge_flate_jpx.pdf", 64, 64, "", 0, ".jp2", 1))
+	if (!run_case("testPDF_edge_flate_jpx.pdf", 520, 160, "", 0, ".jp2", 1))
+		return 1;
+	if (!run_case("testPDF_edge_jpx_direct.pdf", 520, 160, "", 0, ".jp2", 1))
 		return 1;
 	if (!run_case("testPDF_edge_dual_layer_skip.pdf", 0, 0, "DUALLAYERBODYLINE0ABCDEFGH", 0, ".jpg", 0))
 		return 1;

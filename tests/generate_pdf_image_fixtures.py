@@ -26,6 +26,12 @@ def encode_jpeg_bytes(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
+def encode_jp2_bytes(img: Image.Image, raw_codestream: bool = False) -> bytes:
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG2000", no_jp2=raw_codestream)
+    return buf.getvalue()
+
+
 def encode_packbits_rle(raw: bytes) -> bytes:
     out = bytearray()
     i = 0
@@ -306,14 +312,26 @@ def main() -> None:
         )
     )
 
-    # 9. Chained [/FlateDecode /JPXDecode] callback extraction payload check
-    fake_jp2 = b"\x00\x00\x00\x0cjP  \r\n\x87\n\x00\x00\x00\x14ftypjp2 \x00\x00\x00\x00jp2 "
+    # 9a. Chained [/FlateDecode /JPXDecode] with real JPEG 2000 (JP2 container) OCR payload
+    real_jp2 = encode_jp2_bytes(render_text_rgb("FLATE JPX 2026"), raw_codestream=False)
     (out_dir / "testPDF_edge_flate_jpx.pdf").write_bytes(
         make_single_image_pdf(
             make_stream(
-                "/Type /XObject /Subtype /Image /Width 64 /Height 64 "
+                "/Type /XObject /Subtype /Image /Width 520 /Height 160 "
                 "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/FlateDecode /JPXDecode]",
-                zlib.compress(fake_jp2),
+                zlib.compress(real_jp2),
+            )
+        )
+    )
+
+    # 9b. Direct /Filter /JPXDecode with raw J2K codestream (FF 4F FF 51)
+    real_j2k = encode_jp2_bytes(render_text_rgb("JPX J2K DIRECT"), raw_codestream=True)
+    (out_dir / "testPDF_edge_jpx_direct.pdf").write_bytes(
+        make_single_image_pdf(
+            make_stream(
+                "/Type /XObject /Subtype /Image /Width 520 /Height 160 "
+                "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode",
+                real_j2k,
             )
         )
     )
@@ -345,7 +363,7 @@ def main() -> None:
         )
     )
 
-    print(f"Generated 11 synthetic PDF fixtures in {out_dir}")
+    print(f"Generated 12 synthetic PDF fixtures in {out_dir}")
 
 
 if __name__ == "__main__":
