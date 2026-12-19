@@ -2596,6 +2596,96 @@ static int test_step12_rtf_objdata_charts_numbers()
 	return 0;
 }
 
+static int test_step14_pbrush_raw_ole10_native()
+{
+	// 14a. PPTX with ppt/embeddings/oleObject1.bin carrying a raw PBrush \x01Ole10Native (4B size + "BM..." BMP, no Package shell)
+	std::string bmp("BM", 2);
+	push_u32_le(bmp, 70u); // bfSize
+	push_u32_le(bmp, 0u);  // reserved
+	push_u32_le(bmp, 54u); // bfOffBits
+	push_u32_le(bmp, 40u); // biSize
+	push_u32_le(bmp, 2u);  // width
+	push_u32_le(bmp, 2u);  // height
+	push_u16_le(bmp, 1u);  // planes
+	push_u16_le(bmp, 24u); // bpp
+	bmp.append(40u, '\xAA'); // rest of BITMAPINFOHEADER + pixel rows -> total 70B
+
+	std::string raw_ole10;
+	push_u32_le(raw_ole10, static_cast<uint32_t>(bmp.size()));
+	raw_ole10 += bmp;
+
+	OleSpecNode ole_root{"Root Entry", true, "", {
+		OleSpecNode{"\x01Ole10Native", false, raw_ole10, {}}
+	}};
+	std::string ole_bin = build_ole2_from_tree(ole_root);
+
+	std::vector<std::pair<std::string, std::string> > pptx_entries = {
+		{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"},
+		{"ppt/presentation.xml", "<?xml version=\"1.0\"?><p:presentation xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><p:sldIdLst><p:sldId id=\"256\" r:id=\"rId1\"/></p:sldIdLst></p:presentation>"},
+		{"ppt/_rels/presentation.xml.rels", "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide1.xml\"/></Relationships>"},
+		{"ppt/slides/slide1.xml", "<?xml version=\"1.0\"?><p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>PPTX_PBRUSH_MAIN</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"},
+		{"ppt/embeddings/oleObject1.bin", ole_bin}
+	};
+	std::string pptx_buf = build_zip_from_entries(pptx_entries);
+
+	struct CapturedBmp
+	{
+		int calls = 0;
+		std::string name;
+		std::string bytes;
+	} cap;
+	auto bmp_cb = [](const std::string& name, const char* data, size_t sz, void* ud) -> std::string {
+		CapturedBmp* c = static_cast<CapturedBmp*>(ud);
+		++c->calls;
+		c->name = name;
+		c->bytes.assign(data, sz);
+		return "PBRUSH_BMP_OCR_OK";
+	};
+
+	doctotext::PlainTextExtractor ex;
+	doctotext::FormattingStyle fmt;
+	fmt.parse_embedded_files = true;
+	fmt.parse_document_images = true;
+	ex.setFormattingStyle(fmt);
+	ex.setImageParserCallback(+bmp_cb, &cap);
+
+	std::string out;
+	if (!ex.processFile(pptx_buf.data(), pptx_buf.size(), out) ||
+	    cap.calls != 1 ||
+	    cap.name != "ole_pbrush.bmp" ||
+	    cap.bytes != bmp ||
+	    out.find("PPTX_PBRUSH_MAIN") == std::string::npos ||
+	    out.find("PBRUSH_BMP_OCR_OK") == std::string::npos)
+	{
+		std::cerr << "FAIL: Step14a PBrush raw Ole10Native BMP extraction failed: calls=" << cap.calls
+		          << " name=" << cap.name << " bytes=" << cap.bytes.size() << " out=" << out << "\n";
+		return 1;
+	}
+
+	// 14b. Negative guard: unknown proprietary raw \x01Ole10Native without 0x0002 Package header or known magic must NOT leak as TXT
+	std::string opaque_bytes(64, 'Q'); // text-like ASCII bytes, but not Package(flags1=2) and not a known document/image format
+	std::string bad_ole10;
+	push_u32_le(bad_ole10, static_cast<uint32_t>(opaque_bytes.size()));
+	bad_ole10 += opaque_bytes;
+	OleSpecNode bad_root{"Root Entry", true, "", {
+		OleSpecNode{"\x01Ole10Native", false, bad_ole10, {}}
+	}};
+	std::vector<std::pair<std::string, std::string> > guard_entries = pptx_entries;
+	guard_entries.back().second = build_ole2_from_tree(bad_root);
+	std::string guard_pptx = build_zip_from_entries(guard_entries);
+
+	std::string guard_out;
+	if (!ex.processFile(guard_pptx.data(), guard_pptx.size(), guard_out) ||
+	    guard_out.find("QQQQQQQQ") != std::string::npos)
+	{
+		std::cerr << "FAIL: Step14b opaque Ole10Native leaked as TXT: " << guard_out << "\n";
+		return 1;
+	}
+
+	std::cout << "PASS: Step 14 PBrush raw Ole10Native BMP & opaque guard\n";
+	return 0;
+}
+
 int main()
 {
 	if (test_step1_unified_switch_pdf() != 0)
@@ -2621,6 +2711,8 @@ int main()
 	if (test_step11_odf_negative_and_modern_iwork_guards() != 0)
 		return 1;
 	if (test_step12_rtf_objdata_charts_numbers() != 0)
+		return 1;
+	if (test_step14_pbrush_raw_ole10_native() != 0)
 		return 1;
 	std::cout << "office_embedded_test PASSED.\n";
 	return 0;

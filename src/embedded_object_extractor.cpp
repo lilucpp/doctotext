@@ -193,6 +193,104 @@ EmbeddedExtractionContext::ScopedContext::~ScopedContext()
 		tlsContextSlot() = m_prev;
 }
 
+namespace
+{
+	bool detectRawOle10NativeName(const unsigned char* raw, size_t len, std::string& out_name)
+	{
+		if (!raw || len < 4)
+			return false;
+		if (len >= 14 && raw[0] == 'B' && raw[1] == 'M')
+		{
+			out_name = "ole_pbrush.bmp";
+			return true;
+		}
+		if (len >= 8 && std::memcmp(raw, "\x89PNG\r\n\x1A\n", 8) == 0)
+		{
+			out_name = "ole_native.png";
+			return true;
+		}
+		if (len >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF)
+		{
+			out_name = "ole_native.jpg";
+			return true;
+		}
+		if (len >= 6 && (std::memcmp(raw, "GIF87a", 6) == 0 || std::memcmp(raw, "GIF89a", 6) == 0))
+		{
+			out_name = "ole_native.gif";
+			return true;
+		}
+		if (len >= 4 && (std::memcmp(raw, "II*\0", 4) == 0 || std::memcmp(raw, "MM\0*", 4) == 0))
+		{
+			out_name = "ole_native.tif";
+			return true;
+		}
+		if (len >= 12 && std::memcmp(raw, "RIFF", 4) == 0 && std::memcmp(raw + 8, "WEBP", 4) == 0)
+		{
+			out_name = "ole_native.webp";
+			return true;
+		}
+		if (len >= 5 && std::memcmp(raw, "%PDF-", 5) == 0)
+		{
+			out_name = "ole_native.pdf";
+			return true;
+		}
+		if (len >= 5 && std::memcmp(raw, "{\\rtf", 5) == 0)
+		{
+			out_name = "ole_native.rtf";
+			return true;
+		}
+		if ((len >= 4 && std::memcmp(raw, "PK\x03\x04", 4) == 0) ||
+		    (len >= 8 && std::memcmp(raw, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0))
+		{
+			out_name.clear();
+			return true;
+		}
+		return false;
+	}
+
+	bool parseOle10NativePackage(const unsigned char* data,
+	                             size_t size,
+	                             size_t max_bytes,
+	                             std::string& out_name,
+	                             std::vector<unsigned char>& out_payload)
+	{
+		// Minimum Ole10Native Package layout: 4B totalSize + 2B flags1(0x0002) + 2 NUL strings + 4B flags2/unknown + 4B cmdLen + 4B dataSize
+		if (size < 20 || readU16LE(data + 4) != 0x0002u)
+			return false;
+
+		size_t pos = 6; // skip 4B total_size + 2B flags1
+		std::string label;
+		std::string file_path;
+		if (!readCStr(data, size, pos, label))
+			return false;
+		if (!readCStr(data, size, pos, file_path))
+			return false;
+
+		// 2B flags2 + 2B unknown1 + 4B command_len
+		if (pos + 8 > size)
+			return false;
+		pos += 4;
+		uint32_t cmd_len = readU32LE(data + pos);
+		pos += 4;
+		if (cmd_len > size - pos)
+			return false;
+		pos += cmd_len;
+
+		if (pos + 4 > size)
+			return false;
+		uint32_t data_size = readU32LE(data + pos);
+		pos += 4;
+		if (data_size == 0 || data_size > max_bytes || data_size > size - pos)
+			return false;
+
+		out_payload.assign(data + pos, data + pos + data_size);
+		std::string clean_label = baseFileName(label);
+		std::string clean_path = baseFileName(file_path);
+		out_name = !clean_label.empty() ? clean_label : clean_path;
+		return true;
+	}
+}
+
 bool isTextLikeBuffer(const unsigned char* data, size_t size)
 {
 	if (!data || size == 0)
@@ -221,44 +319,29 @@ bool parseOle10Native(const unsigned char* data,
 {
 	out_name.clear();
 	out_payload.clear();
-	// Minimum Ole10Native layout: 4B totalSize + 2B flags1 + 2 NUL strings + 4B flags2/unknown + 4B cmdLen + 4B dataSize
-	if (!data || size < 20 || size > max_bytes)
+	if (!data || size < 8 || size > max_bytes)
 		return false;
 
 	uint32_t total_size = readU32LE(data);
-	if (total_size < 12)
+	if (total_size == 0 || total_size > max_bytes)
 		return false;
 
-	size_t pos = 6; // skip 4B total_size + 2B flags1
-	std::string label;
-	std::string file_path;
-	if (!readCStr(data, size, pos, label))
-		return false;
-	if (!readCStr(data, size, pos, file_path))
-		return false;
+	if (total_size >= 12 && parseOle10NativePackage(data, size, max_bytes, out_name, out_payload))
+		return true;
 
-	// 2B flags2 + 2B unknown1 + 4B command_len
-	if (pos + 8 > size)
-		return false;
-	pos += 4;
-	uint32_t cmd_len = readU32LE(data + pos);
-	pos += 4;
-	if (cmd_len > size - pos)
-		return false;
-	pos += cmd_len;
-
-	if (pos + 4 > size)
-		return false;
-	uint32_t data_size = readU32LE(data + pos);
-	pos += 4;
-	if (data_size == 0 || data_size > max_bytes || data_size > size - pos)
-		return false;
-
-	out_payload.assign(data + pos, data + pos + data_size);
-	std::string clean_label = baseFileName(label);
-	std::string clean_path = baseFileName(file_path);
-	out_name = !clean_label.empty() ? clean_label : clean_path;
-	return true;
+	// Direct OLE1 server payload layout (e.g. PBrush BMP: 4B native_data_size + raw BM... bytes).
+	if (total_size <= size - 4)
+	{
+		const unsigned char* raw = data + 4;
+		std::string raw_name;
+		if (detectRawOle10NativeName(raw, total_size, raw_name))
+		{
+			out_payload.assign(raw, raw + total_size);
+			out_name = raw_name;
+			return true;
+		}
+	}
+	return false;
 }
 
 bool readOLEStreamBytes(ThreadSafeOLEStorage& storage,
