@@ -153,6 +153,17 @@ namespace
 		return false;
 	}
 
+	const char* findDirectPayloadStreamName(const std::vector<std::string>& entries)
+	{
+		static const char* const kDirectStreamNames[] = {"CONTENTS", "Package", "EmbeddedOdf"};
+		for (size_t i = 0; i < sizeof(kDirectStreamNames) / sizeof(kDirectStreamNames[0]); ++i)
+		{
+			if (hasStream(entries, kDirectStreamNames[i]))
+				return kDirectStreamNames[i];
+		}
+		return NULL;
+	}
+
 	bool readCStr(const unsigned char* data, size_t size, size_t& pos, std::string& out_str)
 	{
 		if (pos >= size)
@@ -634,21 +645,11 @@ bool extractFromOLEStorage(ThreadSafeOLEStorage& storage,
 		}
 	}
 
-	// 3. CONTENTS stream (direct embedded PDF, RTF, etc.)
-	if (hasStream(entries, "CONTENTS"))
+	// 3. Direct embedded payload streams (CONTENTS: PDF/RTF/etc., Package: OOXML, EmbeddedOdf: ODF .odt/.ods/.odp/.odg)
+	if (const char* stream_name = findDirectPayloadStreamName(entries))
 	{
 		std::vector<unsigned char> payload;
-		if (readOLEStreamBytes(storage, "CONTENTS", ctx.max_bytes, payload))
-		{
-			return extractFromEmbeddedBuffer(payload.data(), payload.size(), hint_name, ctx, out_text);
-		}
-	}
-
-	// 4. Package stream (OOXML .docx/.xlsx/.pptx wrapped inside OLE)
-	if (hasStream(entries, "Package"))
-	{
-		std::vector<unsigned char> payload;
-		if (readOLEStreamBytes(storage, "Package", ctx.max_bytes, payload))
+		if (readOLEStreamBytes(storage, stream_name, ctx.max_bytes, payload))
 		{
 			return extractFromEmbeddedBuffer(payload.data(), payload.size(), hint_name, ctx, out_text);
 		}
@@ -944,9 +945,7 @@ bool extractFromEmbeddedContainerBuffer(const unsigned char* data,
 		{
 			std::vector<std::string> entries;
 			if (storage.getStreamsAndStoragesList(entries) &&
-			    (hasStream(entries, "\x01Ole10Native") ||
-			     hasStream(entries, "CONTENTS") ||
-			     hasStream(entries, "Package")))
+			    (hasStream(entries, "\x01Ole10Native") || findDirectPayloadStreamName(entries) != NULL))
 			{
 				return extractFromOLEStorage(storage, hint_name, ctx, out_text);
 			}

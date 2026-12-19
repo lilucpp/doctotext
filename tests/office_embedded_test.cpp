@@ -2917,6 +2917,58 @@ static int test_step15_archive_parser_callback()
 	return 0;
 }
 
+static int test_step16_ole_embedded_odf()
+{
+	std::string inner_odp = build_zip_from_entries({
+		{"mimetype", "application/vnd.oasis.opendocument.presentation"},
+		{"META-INF/manifest.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"/>"},
+		{"content.xml",
+		 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+		 "<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" "
+		 "xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" "
+		 "xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\">"
+		 "<office:body><office:presentation><draw:page draw:name=\"page1\">"
+		 "<draw:frame><draw:text-box><text:p>OLE_EMBEDDED_ODP_OK</text:p></draw:text-box></draw:frame>"
+		 "</draw:page></office:presentation></office:body></office:document-content>"}
+	});
+	OleSpecNode ole_root{"Root Entry", true, "", {
+		OleSpecNode{"EmbeddedOdf", false, inner_odp, {}}
+	}};
+	std::string ole_bin = build_ole2_from_tree(ole_root);
+	std::string host_docx = build_zip_from_entries({
+		{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"},
+		{"word/document.xml", "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>HOST_DOCX_MAIN</w:t></w:r></w:p></w:body></w:document>"},
+		{"word/embeddings/oleObject1.bin", ole_bin}
+	});
+
+	doctotext::PlainTextExtractor ex;
+	doctotext::FormattingStyle fmt;
+	fmt.parse_embedded_files = true;
+	ex.setFormattingStyle(fmt);
+	std::string out_on;
+	if (!ex.processFile(host_docx.data(), host_docx.size(), out_on) ||
+	    out_on.find("HOST_DOCX_MAIN") == std::string::npos ||
+	    out_on.find("OLE_EMBEDDED_ODP_OK") == std::string::npos)
+	{
+		std::cerr << "FAIL: Step16 EmbeddedOdf extraction failed: " << out_on << "\n";
+		return 1;
+	}
+
+	fmt.parse_embedded_files = false;
+	ex.setFormattingStyle(fmt);
+	std::string out_off;
+	if (!ex.processFile(host_docx.data(), host_docx.size(), out_off) ||
+	    out_off.find("HOST_DOCX_MAIN") == std::string::npos ||
+	    out_off.find("OLE_EMBEDDED_ODP_OK") != std::string::npos)
+	{
+		std::cerr << "FAIL: Step16 parse_embedded_files=false leaked EmbeddedOdf: " << out_off << "\n";
+		return 1;
+	}
+
+	std::cout << "PASS: Step 16 OLE EmbeddedOdf (.odp/.ods/.odt) extraction & switch\n";
+	return 0;
+}
+
 int main()
 {
 	if (test_step1_unified_switch_pdf() != 0)
@@ -2946,6 +2998,8 @@ int main()
 	if (test_step14_pbrush_raw_ole10_native() != 0)
 		return 1;
 	if (test_step15_archive_parser_callback() != 0)
+		return 1;
+	if (test_step16_ole_embedded_odf() != 0)
 		return 1;
 	std::cout << "office_embedded_test PASSED.\n";
 	return 0;
