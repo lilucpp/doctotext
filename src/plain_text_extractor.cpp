@@ -1307,7 +1307,12 @@ bool PlainTextExtractor::probeFile(const std::string& file_name, ParserType& par
 PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(const std::string& file_name)
 {
 	ParserType parser_type = PARSER_AUTO;
-	std::string ext = file_name.substr(file_name.find_last_of(".") + 1);
+	const size_t slash_pos = file_name.find_last_of("/\\");
+	const size_t dot_pos = file_name.find_last_of('.');
+	if (dot_pos == std::string::npos || (slash_pos != std::string::npos && dot_pos < slash_pos) ||
+	    dot_pos + 1 >= file_name.size())
+		return parser_type;
+	std::string ext = file_name.substr(dot_pos + 1);
 	std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
 	if (ext == "rtf")
 		parser_type = PARSER_RTF;
@@ -1351,7 +1356,10 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 		parser_type = PARSER_IMAGE;
 	else if (ext == "zip" || ext == "tar" || ext == "gz" || ext == "tgz" ||
 	         ext == "7z" || ext == "rar" || ext == "bz2" || ext == "tbz2" ||
-	         ext == "xz" || ext == "txz" || ext == "z")
+	         ext == "bz" || ext == "tbz" || ext == "xz" || ext == "txz" ||
+	         ext == "lzma" || ext == "tzma" || ext == "lz" || ext == "tlz" ||
+	         ext == "z" || ext == "iso" || ext == "jar" || ext == "war" ||
+	         ext == "ear" || ext == "a" || ext == "ar")
 		parser_type = PARSER_ARCHIVE;
 	return parser_type;
 }
@@ -1446,13 +1454,25 @@ static bool isArchiveBytes(const char* buffer, size_t size)
 	if (b[0] == 0x1F && b[1] == 0x8B)
 		return true;
 
+	// UNIX compress (.Z / .tar.Z): 1F 9D + valid LZW max-bits header (9..16)
+	if (size >= 3 && b[0] == 0x1F && b[1] == 0x9D && (b[2] & 0x1Fu) >= 9u && (b[2] & 0x1Fu) <= 16u)
+		return true;
+
 	// BZIP2: 42 5A 68 ('BZh')
 	if (size >= 3 && b[0] == 0x42 && b[1] == 0x5A && b[2] == 0x68)
 		return true;
 
-	// ZIP: 50 4B (PK\x03\x04 or PK\x05\x06 or PK\x07\x08)
+	// LZIP (.lz / .tlz / .tar.lz): 4C 5A 49 50 ('LZIP')
+	if (size >= 5 && b[0] == 'L' && b[1] == 'Z' && b[2] == 'I' && b[3] == 'P')
+		return true;
+
+	// ZIP / JAR / WAR / EAR: 50 4B (PK\x03\x04 or PK\x05\x06 or PK\x07\x08)
 	if (size >= 4 && b[0] == 0x50 && b[1] == 0x4B &&
 	    ((b[2] == 0x03 && b[3] == 0x04) || (b[2] == 0x05 && b[3] == 0x06) || (b[2] == 0x07 && b[3] == 0x08)))
+		return true;
+
+	// UNIX ar archive (.a / .ar): "!<arch>\n"
+	if (size >= 8 && std::memcmp(b, "!<arch>\n", 8) == 0)
 		return true;
 
 	// 7-Zip: 37 7A BC AF 27 1C
@@ -1471,15 +1491,54 @@ static bool isArchiveBytes(const char* buffer, size_t size)
 	if (size >= 262 && memcmp(buffer + 257, "ustar", 5) == 0)
 		return true;
 
+	// ISO 9660 primary/supplementary volume descriptor ("CD001" at offset 0x8001, type 0..2, version 1)
+	if (size >= 0x8007u && static_cast<unsigned char>(b[0x8000u]) <= 0x02u &&
+	    std::memcmp(b + 0x8001u, "CD001", 5) == 0 && b[0x8006u] == 0x01u)
+		return true;
+
+	// LZMA alone (.lzma / .tar.lzma / .tzma): props < 225, standard dictionary size >= 4096, range coder byte 0x00
+	if (size >= 14 && b[0] < 225 && b[13] == 0x00)
+	{
+		const uint32_t dict_size = static_cast<uint32_t>(b[1]) | (static_cast<uint32_t>(b[2]) << 8U) |
+		                           (static_cast<uint32_t>(b[3]) << 16U) | (static_cast<uint32_t>(b[4]) << 24U);
+		const bool valid_dict =
+		    (dict_size >= 4096U && dict_size <= (256U << 20U)) &&
+		    (((dict_size & (dict_size - 1U)) == 0U) ||
+		     ((dict_size % 3U) == 0U && (((dict_size / 3U) & ((dict_size / 3U) - 1U)) == 0U)));
+		const uint64_t uncomp_size = static_cast<uint64_t>(b[5]) | (static_cast<uint64_t>(b[6]) << 8U) |
+		                             (static_cast<uint64_t>(b[7]) << 16U) | (static_cast<uint64_t>(b[8]) << 24U) |
+		                             (static_cast<uint64_t>(b[9]) << 32U) | (static_cast<uint64_t>(b[10]) << 40U) |
+		                             (static_cast<uint64_t>(b[11]) << 48U) | (static_cast<uint64_t>(b[12]) << 56U);
+		if (valid_dict && (uncomp_size == 0xFFFFFFFFFFFFFFFFULL || uncomp_size <= (4ULL << 30U)))
+			return true;
+	}
+
+	return false;
+}
+
+static bool isArchiveStream(std::ifstream& file_stream, const char* file_hdr, size_t file_hdr_len)
+{
+	if (isArchiveBytes(file_hdr, file_hdr_len))
+		return true;
+	if (file_hdr_len == 512u && file_stream.is_open())
+	{
+		file_stream.clear();
+		file_stream.seekg(0x8000, std::ios::beg);
+		unsigned char desc[7] = {};
+		file_stream.read(reinterpret_cast<char*>(desc), sizeof(desc));
+		if (file_stream.gcount() == 7 && desc[0] <= 0x02u &&
+		    std::memcmp(desc + 1, "CD001", 5) == 0 && desc[6] == 0x01u)
+			return true;
+	}
 	return false;
 }
 
 static void logArchiveUnsupported(std::ostream& log_stream, bool metadata_mode)
 {
 	if (metadata_mode)
-		log_stream << "Archive format detected (ZIP/TAR/GZ/7Z/RAR/BZ2/XZ). Archive metadata/content extraction is intentionally unsupported at this layer.\n";
+		log_stream << "Archive format detected (ZIP/TAR/GZ/7Z/RAR/BZ2/XZ/LZMA/LZIP/Z/AR/ISO). Archive metadata/content extraction is intentionally unsupported at this layer.\n";
 	else
-		log_stream << "Archive format detected (ZIP/TAR/GZ/7Z/RAR/BZ2/XZ). Archive extraction is intentionally unsupported at this layer; unpack archives externally.\n";
+		log_stream << "Archive format detected (ZIP/TAR/GZ/7Z/RAR/BZ2/XZ/LZMA/LZIP/Z/AR/ISO). Archive extraction is intentionally unsupported at this layer; unpack archives externally.\n";
 }
 
 template <typename ParserT>
@@ -1499,11 +1558,14 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 
 	char file_hdr[512];
 	size_t file_hdr_len = 0;
+	std::ifstream probe_fs;
+	bool probe_open = false;
 	if (file_name)
 	{
-		std::ifstream probe_fs(file_name->c_str(), std::ios::binary);
+		probe_fs.open(file_name->c_str(), std::ios::binary);
 		if (probe_fs)
 		{
+			probe_open = true;
 			probe_fs.read(file_hdr, sizeof(file_hdr));
 			file_hdr_len = static_cast<size_t>(probe_fs.gcount());
 			if (isImageBytes(file_hdr, std::min<size_t>(file_hdr_len, 64)))
@@ -1519,6 +1581,9 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 		return true;
 	}
 
+	// RTF signature ("{\rtf") is 5 bytes; avoid treating < 5 byte valid streams (e.g. 3-byte .Z) as read error
+	const size_t avail_probe_bytes = file_name ? file_hdr_len : size;
+	if ((file_name && !probe_open) || avail_probe_bytes >= 5u)
 	{
 		std::unique_ptr<RTFParser> p = makeProbeParser<RTFParser>(file_name, buffer, size);
 		if (isRTF(*p, error, parser_type))
@@ -1637,7 +1702,7 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 			return false;
 	}
 
-	if (file_name ? isArchiveBytes(file_hdr, file_hdr_len) : isArchiveBytes(buffer, size))
+	if (file_name ? isArchiveStream(probe_fs, file_hdr, file_hdr_len) : isArchiveBytes(buffer, size))
 	{
 		parser_type = PlainTextExtractor::PARSER_ARCHIVE;
 		return true;

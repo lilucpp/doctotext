@@ -456,6 +456,27 @@ struct UOFParser::Implementation
 		}
 	}
 
+	std::string resolveAnchorGraphicRef(xmlNodePtr anchor_node)
+	{
+		if (!anchor_node)
+			return "";
+		std::string gref = uofAttr(anchor_node, "图形引用");
+		if (!gref.empty())
+			return gref;
+		// UOF 1.x stores <字:图形 字:图形引用="..."/> as a child element of <字:锚点>.
+		for (xmlNodePtr ch = anchor_node->children; ch != NULL; ch = ch->next)
+		{
+			if (ch->type != XML_ELEMENT_NODE || uofBaseName(ch) != "图形")
+				continue;
+			gref = uofAttr(ch, "图形引用");
+			if (gref.empty())
+				gref = uofAttr(ch, "标识符");
+			if (!gref.empty())
+				return gref;
+		}
+		return "";
+	}
+
 	void collectObjects(xmlNodePtr root, std::map<std::string, UofObjectPayload>& obj_map, int depth = 0)
 	{
 		if (!root || depth > kMaxUofXmlDepth)
@@ -605,6 +626,8 @@ struct UOFParser::Implementation
 
 		if (!obj_ref.empty())
 		{
+			if (seen_images.count("embobj:" + obj_ref))
+				return;
 			std::map<std::string, UofObjectPayload>::const_iterator it = obj_map.find(obj_ref);
 			if (it != obj_map.end())
 			{
@@ -663,6 +686,8 @@ struct UOFParser::Implementation
 	{
 		if (!formatting.parse_embedded_files || obj_ref.empty())
 			return;
+		if (seen_objects.count("obj:" + obj_ref) || !seen_objects.insert("embobj:" + obj_ref).second)
+			return;
 		std::map<std::string, UofObjectPayload>::const_iterator it = obj_map.find(obj_ref);
 		if (it == obj_map.end())
 			return;
@@ -709,7 +734,7 @@ struct UOFParser::Implementation
 			return;
 
 		std::string nested;
-		if (extractFromEmbeddedBuffer(
+		if (extractFromEmbeddedContainerBuffer(
 			reinterpret_cast<const unsigned char*>(bytes.data()),
 			bytes.size(),
 			hint.empty() ? obj_ref : hint,
@@ -717,6 +742,27 @@ struct UOFParser::Implementation
 			nested) && !nested.empty())
 		{
 			appendParagraphBlock(out_text, nested);
+		}
+	}
+
+	void dispatchRemainingObjects(DocToTextUnzip* zipfile,
+	                              const std::map<std::string, UofObjectPayload>& obj_map,
+	                              XmlParseMode mode,
+	                              const FormattingStyle& formatting,
+	                              std::string& out_text,
+	                              std::set<std::string>& seen_images,
+	                              bool& out_encrypted)
+	{
+		for (std::map<std::string, UofObjectPayload>::const_iterator it = obj_map.begin(); it != obj_map.end(); ++it)
+		{
+			if (m_image_callback && formatting.parse_document_images)
+				dispatchImageFromZipOrObject("", it->first, zipfile, obj_map, formatting, out_text, seen_images, out_encrypted);
+			if (formatting.parse_embedded_files)
+			{
+				std::string lt = toAsciiLowerStr(it->second.data_type);
+				if (lt == "eof" || lt == "ole" || lt == "ole2" || lt == "package")
+					dispatchEmbeddedObjectByRef(it->first, zipfile, obj_map, mode, formatting, out_text, seen_images, out_encrypted);
+			}
 		}
 	}
 
@@ -737,6 +783,33 @@ struct UOFParser::Implementation
 		std::string gid = uofAttr(graphic_node, "标识符");
 		if (!gid.empty())
 			rendered_graphic_ids.insert(gid);
+
+		// UOF 1.x stores embedded OLE containers and raster image refs directly as attributes on <图形>.
+		std::string ole_ref = uofAttr(graphic_node, "OLE数据");
+		if (ole_ref.empty())
+			ole_ref = uofAttr(graphic_node, "嵌入数据引用");
+		if (ole_ref.empty())
+			ole_ref = uofAttr(graphic_node, "嵌入数据");
+		if (!ole_ref.empty())
+			dispatchEmbeddedObjectByRef(ole_ref, zipfile, obj_map, mode, formatting, out_text, seen_images, out_encrypted);
+
+		std::string other_ref = uofAttr(graphic_node, "其他对象");
+		if (other_ref.empty())
+			other_ref = uofAttr(graphic_node, "对象引用");
+		if (!other_ref.empty() && other_ref != ole_ref)
+		{
+			std::map<std::string, UofObjectPayload>::const_iterator oit = obj_map.find(other_ref);
+			if (oit != obj_map.end() && !isImageExtOrType(oit->second.data_type + oit->second.path))
+			{
+				std::string lt = toAsciiLowerStr(oit->second.data_type);
+				if (ole_ref.empty() && lt != "emf" && lt != "wmf")
+					dispatchEmbeddedObjectByRef(other_ref, zipfile, obj_map, mode, formatting, out_text, seen_images, out_encrypted);
+			}
+			else
+			{
+				dispatchImageFromZipOrObject("", other_ref, zipfile, obj_map, formatting, out_text, seen_images, out_encrypted);
+			}
+		}
 
 		for (xmlNodePtr ch = graphic_node->children; ch != NULL; ch = ch->next)
 		{
@@ -871,7 +944,7 @@ struct UOFParser::Implementation
 			}
 			else if (bn == "锚点")
 			{
-				std::string gref = uofAttr(ch, "图形引用");
+				std::string gref = resolveAnchorGraphicRef(ch);
 				if (!gref.empty())
 				{
 					std::map<std::string, xmlNodePtr>::const_iterator it = gmap.graphics.find(gref);
@@ -989,7 +1062,7 @@ struct UOFParser::Implementation
 				}
 				else if (cbn == "锚点")
 				{
-					std::string gref = uofAttr(ch, "图形引用");
+					std::string gref = resolveAnchorGraphicRef(ch);
 					if (!gref.empty())
 					{
 						std::map<std::string, xmlNodePtr>::const_iterator it = gmap.graphics.find(gref);
@@ -1056,7 +1129,7 @@ struct UOFParser::Implementation
 		}
 		else if (bn == "锚点")
 		{
-			std::string gref = uofAttr(node, "图形引用");
+			std::string gref = resolveAnchorGraphicRef(node);
 			if (!gref.empty())
 			{
 				std::map<std::string, xmlNodePtr>::const_iterator it = gmap.graphics.find(gref);
@@ -1285,7 +1358,7 @@ struct UOFParser::Implementation
 					}
 					else if (ibn == "锚点")
 					{
-						std::string gref = uofAttr(item, "图形引用");
+						std::string gref = resolveAnchorGraphicRef(item);
 						std::map<std::string, xmlNodePtr>::const_iterator it = gmap.graphics.find(gref);
 						if (it != gmap.graphics.end())
 							extractGraphicNode(it->second, gmap, zipfile, obj_map, mode, formatting, anchored_text, rendered_graphic_ids, seen_images, out_encrypted, 0);
@@ -1420,7 +1493,7 @@ struct UOFParser::Implementation
 				}
 				else if (cbn == "锚点")
 				{
-					std::string gref = uofAttr(ch, "图形引用");
+					std::string gref = resolveAnchorGraphicRef(ch);
 					if (!gref.empty())
 					{
 						std::map<std::string, xmlNodePtr>::const_iterator it = gmap.graphics.find(gref);
@@ -2284,7 +2357,7 @@ std::string UOFParser::plainText(XmlParseMode mode, FormattingStyle& formatting)
 			impl->m_encrypted = true;
 		}
 
-		// Auxiliary: any unreferenced images under /data/ when image callback is enabled
+		// Auxiliary: any unreferenced images under /data/ or remaining objectData payloads
 		if (impl->m_image_callback && formatting.parse_document_images)
 		{
 			for (size_t i = 0; i < all_files.size(); ++i)
@@ -2295,6 +2368,7 @@ std::string UOFParser::plainText(XmlParseMode mode, FormattingStyle& formatting)
 					impl->dispatchImageFromZipOrObject(fn, "", &zipfile, obj_map, formatting, out_text, seen_images, impl->m_encrypted);
 			}
 		}
+		impl->dispatchRemainingObjects(&zipfile, obj_map, mode, formatting, out_text, seen_images, impl->m_encrypted);
 
 		zipfile.close();
 		if (impl->m_encrypted)
@@ -2431,12 +2505,8 @@ std::string UOFParser::plainText(XmlParseMode mode, FormattingStyle& formatting)
 			appendParagraphBlock(out_text, formatted);
 	}
 
-	// If any non-rendered base64 image payloads remain in 对象集, pass through OCR callback
-	if (impl->m_image_callback && formatting.parse_document_images)
-	{
-		for (std::map<std::string, UofObjectPayload>::const_iterator it = obj_map.begin(); it != obj_map.end(); ++it)
-			impl->dispatchImageFromZipOrObject("", it->first, NULL, obj_map, formatting, out_text, seen_images, flat_enc);
-	}
+	// If any non-rendered base64 image or OLE object payloads remain in 对象集, dispatch them
+	impl->dispatchRemainingObjects(NULL, obj_map, mode, formatting, out_text, seen_images, flat_enc);
 
 	return out_text;
 }

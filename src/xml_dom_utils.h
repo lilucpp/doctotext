@@ -334,8 +334,15 @@ namespace xml_dom_utils
 		for (size_t i = 0; i < src.size(); ++i)
 		{
 			unsigned char c = static_cast<unsigned char>(src[i]);
-			if (c == '=' || std::isspace(c))
+			if (std::isspace(c))
 				continue;
+			if (c == '=')
+			{
+				// Reset bit accumulator so concatenated chunked Base64 streams (e.g. UOF 1.1) realign cleanly
+				val = 0;
+				valb = -8;
+				continue;
+			}
 			int d = kDec[c];
 			if (d == -1)
 				return false;

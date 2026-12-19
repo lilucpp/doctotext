@@ -4,6 +4,7 @@
 #include "../build/plain_text_extractor.h"
 #include "../src/uof_parser.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -541,6 +542,141 @@ static std::string build_openxps_doc()
 		"<Glyphs OriginX=\"50\" OriginY=\"100\" FontRenderingEmSize=\"14\" UnicodeString=\"OXPS_TEXT_OK\"/>"
 		"</FixedPage>"));
 	return build_zip_from_entries(e);
+}
+
+static std::string encode_base64_raw(const unsigned char* data, size_t len)
+{
+	static const char kB64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	out.reserve(((len + 2) / 3) * 4);
+	for (size_t i = 0; i < len; i += 3)
+	{
+		unsigned int b0 = data[i];
+		unsigned int b1 = (i + 1 < len) ? data[i + 1] : 0;
+		unsigned int b2 = (i + 2 < len) ? data[i + 2] : 0;
+		unsigned int n = (b0 << 16) | (b1 << 8) | b2;
+		out.push_back(kB64[(n >> 18) & 0x3F]);
+		out.push_back(kB64[(n >> 12) & 0x3F]);
+		out.push_back((i + 1 < len) ? kB64[(n >> 6) & 0x3F] : '=');
+		out.push_back((i + 2 < len) ? kB64[n & 0x3F] : '=');
+	}
+	return out;
+}
+
+static std::string encode_chunked_base64(const std::string& raw, size_t chunk_size)
+{
+	std::string out;
+	for (size_t off = 0; off < raw.size(); off += chunk_size)
+	{
+		size_t len = std::min(chunk_size, raw.size() - off);
+		out += encode_base64_raw(reinterpret_cast<const unsigned char*>(raw.data() + off), len);
+	}
+	return out;
+}
+
+static std::string build_ole10native_stream(const std::string& filename, const std::string& payload)
+{
+	std::string body;
+	push_u16_le(body, 0x0002);
+	body += filename;
+	body.push_back('\0');
+	body += filename;
+	body.push_back('\0');
+	push_u16_le(body, 0x0000);
+	push_u16_le(body, 0x0003);
+	push_u32_le(body, 0);
+	push_u32_le(body, static_cast<uint32_t>(payload.size()));
+	body += payload;
+	std::string full;
+	push_u32_le(full, static_cast<uint32_t>(body.size()));
+	full += body;
+	return full;
+}
+
+static std::string build_minimal_ole2_with_ole10native(const std::string& ole10)
+{
+	const size_t sector_size = 512;
+	const size_t data_sectors = (ole10.size() + sector_size - 1) / sector_size;
+	const size_t total_sectors = 1 + 1 + 1 + data_sectors; // header + FAT + dir + data
+	std::string out(total_sectors * sector_size, '\0');
+
+	// Header (sector -1 at offset 0)
+	const unsigned char magic[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+	std::memcpy(&out[0], magic, 8);
+	auto put16 = [&out](size_t off, uint16_t v) {
+		out[off] = static_cast<char>(v & 0xFF);
+		out[off + 1] = static_cast<char>((v >> 8) & 0xFF);
+	};
+	auto put32 = [&out](size_t off, uint32_t v) {
+		out[off] = static_cast<char>(v & 0xFF);
+		out[off + 1] = static_cast<char>((v >> 8) & 0xFF);
+		out[off + 2] = static_cast<char>((v >> 16) & 0xFF);
+		out[off + 3] = static_cast<char>((v >> 24) & 0xFF);
+	};
+	put16(24, 0x003E);
+	put16(26, 0x0003);
+	put16(28, 0xFFFE);
+	put16(30, 9);
+	put16(32, 6);
+	put32(44, 1);          // num FAT sectors
+	put32(48, 1);          // first directory sector
+	put32(56, 4096);       // mini stream cutoff (ole10 >= 4096 avoids MiniFAT)
+	put32(60, 0xFFFFFFFE); // first MiniFAT sector
+	put32(64, 0);          // num MiniFAT sectors
+	put32(68, 0xFFFFFFFE); // first DIFAT sector
+	put32(72, 0);          // num DIFAT sectors
+	put32(76, 0);          // DIFAT[0] = FAT sector 0
+	for (size_t i = 1; i < 109; ++i)
+		put32(76 + i * 4, 0xFFFFFFFF);
+
+	// FAT (sector 0 at offset 512)
+	const size_t fat_off = sector_size;
+	for (size_t i = 0; i < 128; ++i)
+		put32(fat_off + i * 4, 0xFFFFFFFF);
+	put32(fat_off + 0 * 4, 0xFFFFFFFD); // FATSECT
+	put32(fat_off + 1 * 4, 0xFFFFFFFE); // Dir ENDOFCHAIN
+	for (size_t s = 0; s < data_sectors; ++s)
+		put32(fat_off + (2 + s) * 4, (s + 1 < data_sectors) ? static_cast<uint32_t>(2 + s + 1) : 0xFFFFFFFE);
+
+	// Directory (sector 1 at offset 1024)
+	auto write_dir_entry = [&](size_t idx, const char* ascii_name, uint8_t type, uint32_t child, uint32_t start_sec, uint32_t sz) {
+		size_t base = 2 * sector_size + idx * 128;
+		size_t nlen = ascii_name ? std::strlen(ascii_name) : 0;
+		for (size_t k = 0; k < nlen; ++k)
+			put16(base + k * 2, static_cast<unsigned char>(ascii_name[k]));
+		put16(base + 64, nlen ? static_cast<uint16_t>((nlen + 1) * 2) : 0);
+		out[base + 66] = static_cast<char>(type);
+		out[base + 67] = 1; // black node
+		put32(base + 68, 0xFFFFFFFF); // left
+		put32(base + 72, 0xFFFFFFFF); // right
+		put32(base + 76, child);      // child
+		put32(base + 116, start_sec);
+		put32(base + 120, sz);
+	};
+	write_dir_entry(0, "Root Entry", 5, 1, 0xFFFFFFFE, 0);
+	write_dir_entry(1, "\x01Ole10Native", 2, 0xFFFFFFFF, 2, static_cast<uint32_t>(ole10.size()));
+	write_dir_entry(2, NULL, 0, 0xFFFFFFFF, 0, 0);
+	write_dir_entry(3, NULL, 0, 0xFFFFFFFF, 0, 0);
+
+	// Stream sectors starting at sector 2 (offset 1536)
+	std::memcpy(&out[3 * sector_size], ole10.data(), ole10.size());
+	return out;
+}
+
+struct UofCapturedImages
+{
+	std::vector<std::string> names;
+	std::vector<std::string> payloads;
+	std::string reply;
+};
+
+static const char* DOCTOTEXT_CALL test_uof_capture_cb(const char* name, const char* buf, size_t sz, void* user_data)
+{
+	UofCapturedImages* cap = static_cast<UofCapturedImages*>(user_data);
+	cap->names.push_back(name ? name : "");
+	cap->payloads.push_back((buf && sz > 0) ? std::string(buf, sz) : std::string());
+	cap->reply = std::string("[IMG:") + (name ? name : "") + ":" + std::to_string(sz) + "]";
+	return cap->reply.c_str();
 }
 
 int main()
@@ -1810,6 +1946,250 @@ int main()
 		(void)std::remove(p_cebx_enc_ecs.c_str());
 		(void)std::remove(p_cebx_enc_sec.c_str());
 		(void)std::remove(p_cebx_enc_main.c_str());
+	}
+
+	// 11. Extended archive extension + magic content detection (buffer & file, incl. ISO 9660 0x8001)
+	{
+		const char* arch_exts[] = {
+			"sample.bz", "sample.tbz", "sample.lzma", "sample.tzma", "sample.lz",
+			"sample.tlz", "sample.Z", "sample.iso", "sample.jar", "sample.war",
+			"sample.ear", "sample.a", "sample.ar"
+		};
+		for (size_t i = 0; i < sizeof(arch_exts) / sizeof(arch_exts[0]); ++i)
+		{
+			doctotext_parser_type pt = DOCTOTEXT_PARSER_AUTO;
+			const std::string msg = std::string("archive ext ") + arch_exts[i];
+			ok &= assert_true(doctotext_parser_type_by_file_extension(arch_exts[i], &pt) == 1 &&
+			                  pt == DOCTOTEXT_PARSER_ARCHIVE,
+			                  msg.c_str());
+		}
+
+		// Buffer sniffing: LZIP, UNIX compress (.Z), UNIX ar (!<arch>\n), LZMA-alone, ISO 9660 (CD001 @ 0x8001)
+		const unsigned char lzip_hdr[] = {'L', 'Z', 'I', 'P', 0x01, 0x0C, 0x00};
+		const unsigned char z_hdr[] = {0x1F, 0x9D, 0x90, 0x50, 0xC2, 0xE0, 0x41, 0x52};
+		const unsigned char ar_hdr[] = {'!', '<', 'a', 'r', 'c', 'h', '>', '\n', 'f', 'o', 'o'};
+		const unsigned char lzma_hdr[] = {
+			0x5D, 0x00, 0x00, 0x80, 0x00, 0xFF, 0xFF, 0xFF,
+			0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x28, 0x18
+		};
+		std::string iso_buf(0x8008u, '\0');
+		iso_buf[0x8000u] = 0x01;
+		iso_buf[0x8001u] = 'C';
+		iso_buf[0x8002u] = 'D';
+		iso_buf[0x8003u] = '0';
+		iso_buf[0x8004u] = '0';
+		iso_buf[0x8005u] = '1';
+		iso_buf[0x8006u] = 0x01;
+
+		struct MagicCase { const char* name; const void* data; size_t len; };
+		const MagicCase magic_cases[] = {
+			{"LZIP", lzip_hdr, sizeof(lzip_hdr)},
+			{"UNIX compress .Z", z_hdr, sizeof(z_hdr)},
+			{"UNIX ar", ar_hdr, sizeof(ar_hdr)},
+			{"LZMA-alone", lzma_hdr, sizeof(lzma_hdr)},
+			{"ISO 9660", iso_buf.data(), iso_buf.size()},
+		};
+		for (size_t i = 0; i < sizeof(magic_cases) / sizeof(magic_cases[0]); ++i)
+		{
+			doctotext_parser_type pt = DOCTOTEXT_PARSER_AUTO;
+			const std::string msg = std::string("buffer content sniff ") + magic_cases[i].name;
+			ok &= assert_true(doctotext_parser_type_by_file_content_from_buffer(
+			                      static_cast<const char*>(magic_cases[i].data),
+			                      magic_cases[i].len, &pt) == 1 &&
+			                  pt == DOCTOTEXT_PARSER_ARCHIVE,
+			                  msg.c_str());
+		}
+
+		// File-mode ISO 9660 probe (seeks past 512-byte initial read to 0x8001)
+		const std::string p_iso_probe = "/tmp/doctotext_unit_probe_iso.bin";
+		{
+			std::FILE* fp = std::fopen(p_iso_probe.c_str(), "wb");
+			ok &= assert_true(fp != NULL && std::fwrite(iso_buf.data(), 1, iso_buf.size(), fp) == iso_buf.size(),
+			                  "write probe iso");
+			if (fp) (void)std::fclose(fp);
+		}
+		doctotext_parser_type pt_iso_file = DOCTOTEXT_PARSER_AUTO;
+		ok &= assert_true(doctotext_parser_type_by_file_content(p_iso_probe.c_str(), &pt_iso_file) == 1 &&
+		                  pt_iso_file == DOCTOTEXT_PARSER_ARCHIVE,
+		                  "file content sniff ISO 9660 without .iso extension");
+		(void)std::remove(p_iso_probe.c_str());
+
+		// Test all 26 real archive fixture files in tests/archives/ (by extension, file content, extensionless copy, and buffer)
+		const char* real_archives[] = {
+			"archives/sample.7z", "archives/sample.a", "archives/sample.ar",
+			"archives/sample.bz", "archives/sample.bz2", "archives/sample.ear",
+			"archives/sample.gz", "archives/sample.iso", "archives/sample.jar",
+			"archives/sample.lz", "archives/sample.lzma", "archives/sample.tar",
+			"archives/sample.tar.bz", "archives/sample.tar.lz", "archives/sample.tar.lzma",
+			"archives/sample.tar.Z", "archives/sample.tbz", "archives/sample.tbz2",
+			"archives/sample.tgz", "archives/sample.tlz", "archives/sample.txz",
+			"archives/sample.tzma", "archives/sample.war", "archives/sample.xz",
+			"archives/sample.Z", "archives/sample.zip"
+		};
+		for (size_t i = 0; i < sizeof(real_archives) / sizeof(real_archives[0]); ++i)
+		{
+			const char* fpath = real_archives[i];
+			doctotext_parser_type pt_ext = DOCTOTEXT_PARSER_AUTO;
+			const std::string msg_ext = std::string("real archive ext ") + fpath;
+			ok &= assert_true(doctotext_parser_type_by_file_extension(fpath, &pt_ext) == 1 &&
+			                  pt_ext == DOCTOTEXT_PARSER_ARCHIVE,
+			                  msg_ext.c_str());
+
+			doctotext_parser_type pt_file = DOCTOTEXT_PARSER_AUTO;
+			const std::string msg_file = std::string("real archive file sniff ") + fpath;
+			ok &= assert_true(doctotext_parser_type_by_file_content(fpath, &pt_file) == 1 &&
+			                  pt_file == DOCTOTEXT_PARSER_ARCHIVE,
+			                  msg_file.c_str());
+
+			std::FILE* fp = std::fopen(fpath, "rb");
+			ok &= assert_true(fp != NULL, (std::string("open archive fixture ") + fpath).c_str());
+			if (fp)
+			{
+				std::string bytes;
+				char chunk[4096];
+				size_t n = 0;
+				while ((n = std::fread(chunk, 1, sizeof(chunk), fp)) > 0)
+					bytes.append(chunk, n);
+				(void)std::fclose(fp);
+
+				doctotext_parser_type pt_buf = DOCTOTEXT_PARSER_AUTO;
+				const std::string msg_buf = std::string("real archive buffer sniff ") + fpath;
+				ok &= assert_true(!bytes.empty() &&
+				                  doctotext_parser_type_by_file_content_from_buffer(bytes.data(), bytes.size(), &pt_buf) == 1 &&
+				                  pt_buf == DOCTOTEXT_PARSER_ARCHIVE,
+				                  msg_buf.c_str());
+
+				// Copy to extensionless path to prove detection does not depend on file extension
+				const std::string p_noext = "/tmp/doctotext_arch_noext_probe.bin";
+				std::FILE* outfp = std::fopen(p_noext.c_str(), "wb");
+				if (outfp)
+				{
+					(void)std::fwrite(bytes.data(), 1, bytes.size(), outfp);
+					(void)std::fclose(outfp);
+					doctotext_parser_type pt_noext = DOCTOTEXT_PARSER_AUTO;
+					const std::string msg_noext = std::string("real archive no-ext probe ") + fpath;
+					ok &= assert_true(doctotext_parser_type_by_file_content(p_noext.c_str(), &pt_noext) == 1 &&
+					                  pt_noext == DOCTOTEXT_PARSER_ARCHIVE,
+					                  msg_noext.c_str());
+					(void)std::remove(p_noext.c_str());
+				}
+			}
+		}
+
+		// Boundary checks:
+		// 1) Minimal 3-byte UNIX compress stream must reach archive detection without RTF short-read abort
+		const unsigned char z_min_3b[] = {0x1F, 0x9D, 0x90};
+		doctotext_parser_type pt_z3 = DOCTOTEXT_PARSER_AUTO;
+		ok &= assert_true(doctotext_parser_type_by_file_content_from_buffer(
+		                      reinterpret_cast<const char*>(z_min_3b), sizeof(z_min_3b), &pt_z3) == 1 &&
+		                  pt_z3 == DOCTOTEXT_PARSER_ARCHIVE,
+		                  "minimal 3-byte UNIX compress .Z detected as archive");
+
+		// 2) Invalid LZW max-bits header (0x00 < 9) must NOT be misclassified as .Z archive
+		const unsigned char z_bad_bits[] = {0x1F, 0x9D, 0x00, 0x50, 0x01, 0x02};
+		doctotext_parser_type pt_zbad = DOCTOTEXT_PARSER_AUTO;
+		ok &= assert_true(doctotext_parser_type_by_file_content_from_buffer(
+		                      reinterpret_cast<const char*>(z_bad_bits), sizeof(z_bad_bits), &pt_zbad) == 0,
+		                  "invalid LZW max-bits not misclassified as archive");
+
+		// 3) Directory containing a dot with extensionless filename must not classify from directory name
+		doctotext_parser_type pt_dir_dot = DOCTOTEXT_PARSER_AUTO;
+		ok &= assert_true(doctotext_parser_type_by_file_extension("/tmp/dir.tar/no_extension_file", &pt_dir_dot) == 1 &&
+		                  pt_dir_dot == DOCTOTEXT_PARSER_AUTO,
+		                  "directory dot with extensionless file stays PARSER_AUTO");
+
+		// Ensure ordinary plain text is NOT misclassified as archive
+		const char* plain = "Hello Snowrevery plain text document.";
+		doctotext_parser_type pt_plain = DOCTOTEXT_PARSER_AUTO;
+		ok &= assert_true(doctotext_parser_type_by_file_content_from_buffer(plain, std::strlen(plain), &pt_plain) == 0,
+		                  "plain text not misclassified as archive");
+	}
+
+	// 12. UOF 1.x chunked Base64 decoding + <图:图形 图:OLE数据 / 图:其他对象> + <字:锚点><字:图形>
+	{
+		// 12a. UOF 1.1 with <字:锚点><字:图形 字:图形引用="OBJ00001"/></字:锚点>,
+		//      图:OLE数据="OBJ00002" (2048B '=' chunked OLE2 -> Ole10Native -> PNG), 图:其他对象="OBJ00003" (EMF)
+		std::string synthetic_png("\x89PNG\r\n\x1a\n", 8);
+		for (size_t i = 0; i < 4300; ++i)
+			synthetic_png.push_back(static_cast<char>((i * 131 + 17) & 0xFF));
+		std::string ole10 = build_ole10native_stream("nested_uof.png", synthetic_png);
+		std::string ole2_bin = build_minimal_ole2_with_ole10native(ole10);
+		std::string emf_dummy("\x01\x00\x00\x00\x6c\x00\x00\x00", 8);
+		emf_dummy.append(64, '\0');
+
+		std::string uof1_ole =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<uof:UOF xmlns:uof=\"http://schemas.uof.org/cn/2003/uof\" xmlns:图=\"http://schemas.uof.org/cn/2003/graph\" xmlns:字=\"http://schemas.uof.org/cn/2003/uof-wordproc\" uof:version=\"1.1\">"
+			"  <uof:对象集>"
+			"    <uof:其他对象 uof:标识符=\"OBJ00002\" uof:内嵌=\"false\" uof:私有类型=\"eof\"><uof:数据>" + encode_chunked_base64(ole2_bin, 2048) + "</uof:数据></uof:其他对象>"
+			"    <uof:其他对象 uof:标识符=\"OBJ00003\" uof:内嵌=\"false\" uof:私有类型=\"emf\"><uof:数据>" + encode_chunked_base64(emf_dummy, 2048) + "</uof:数据></uof:其他对象>"
+			"    <uof:图形 图:层次=\"2\" 图:标识符=\"OBJ00001\" 图:OLE数据=\"OBJ00002\" 图:其他对象=\"OBJ00003\"/>"
+			"  </uof:对象集>"
+			"  <uof:文字处理><uof:主体>"
+			"    <字:段落><字:句><字:文本串>UOF_BEFORE_OLE</字:文本串><字:锚点><字:图形 字:图形引用=\"OBJ00001\"/></字:锚点></字:句></字:段落>"
+			"    <字:段落><字:句><字:文本串>UOF_AFTER_OLE</字:文本串></字:句></字:段落>"
+			"  </uof:主体></uof:文字处理>"
+			"</uof:UOF>";
+
+		UofCapturedImages cap_ole;
+		DocToTextExtractorParams* params = doctotext_create_extractor_params();
+		doctotext_extractor_params_set_parse_embedded_files(params, 1);
+		doctotext_extractor_params_set_parse_document_images(params, 1);
+		doctotext_extractor_params_set_image_parser_callback(params, &test_uof_capture_cb, &cap_ole);
+		doctotext_status st = DOCTOTEXT_STATUS_OK;
+		DocToTextExtractedData* d_ole = doctotext_process_file_from_buffer_ex(
+			uof1_ole.data(), uof1_ole.size(), params, &st, NULL);
+		std::string txt_ole = d_ole ? doctotext_extracted_data_get_text(d_ole) : "";
+		std::string expected_ole_tag = "[IMG:nested_uof.png:" + std::to_string(synthetic_png.size()) + "]";
+		size_t p_before = txt_ole.find("UOF_BEFORE_OLE");
+		size_t p_img = txt_ole.find(expected_ole_tag);
+		size_t p_after = txt_ole.find("UOF_AFTER_OLE");
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && d_ole != NULL &&
+		                  cap_ole.payloads.size() == 1 &&
+		                  cap_ole.payloads[0] == synthetic_png &&
+		                  p_before != std::string::npos &&
+		                  p_img != std::string::npos &&
+		                  p_after != std::string::npos &&
+		                  p_before < p_img && p_img < p_after,
+		                  "UOF 1.1 OLE数据 2048B chunked OLE2->Ole10Native PNG byte-exact OCR inline order");
+		if (d_ole) doctotext_free_extracted_data(d_ole);
+
+		// 12b. UOF 1.1 direct image via 图:其他对象="OBJ00002" (1024B '==' chunked Base64)
+		std::string synthetic_jpg("\xFF\xD8\xFF\xE0", 4);
+		for (size_t i = 0; i < 2500; ++i)
+			synthetic_jpg.push_back(static_cast<char>((i * 73 + 9) & 0xFF));
+		synthetic_jpg.append("\xFF\xD9", 2);
+		std::string uof1_img =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<uof:UOF xmlns:uof=\"http://schemas.uof.org/cn/2003/uof\" xmlns:图=\"http://schemas.uof.org/cn/2003/graph\" xmlns:字=\"http://schemas.uof.org/cn/2003/uof-wordproc\" uof:version=\"1.1\">"
+			"  <uof:对象集>"
+			"    <uof:其他对象 uof:标识符=\"OBJ00002\" uof:内嵌=\"false\" uof:公共类型=\"jpg\"><uof:数据>" + encode_chunked_base64(synthetic_jpg, 1024) + "</uof:数据></uof:其他对象>"
+			"    <uof:图形 图:层次=\"2\" 图:标识符=\"OBJ00001\" 图:其他对象=\"OBJ00002\"/>"
+			"  </uof:对象集>"
+			"  <uof:文字处理><uof:主体>"
+			"    <字:段落><字:句><字:文本串>UOF_BEFORE_IMG</字:文本串><字:锚点><字:图形 字:图形引用=\"OBJ00001\"/></字:锚点></字:句></字:段落>"
+			"    <字:段落><字:句><字:文本串>UOF_AFTER_IMG</字:文本串></字:句></字:段落>"
+			"  </uof:主体></uof:文字处理>"
+			"</uof:UOF>";
+		UofCapturedImages cap_img;
+		doctotext_extractor_params_set_image_parser_callback(params, &test_uof_capture_cb, &cap_img);
+		DocToTextExtractedData* d_img = doctotext_process_file_from_buffer_ex(
+			uof1_img.data(), uof1_img.size(), params, &st, NULL);
+		std::string txt_img = d_img ? doctotext_extracted_data_get_text(d_img) : "";
+		std::string expected_jpg_tag = "[IMG:OBJ00002:" + std::to_string(synthetic_jpg.size()) + "]";
+		size_t q_before = txt_img.find("UOF_BEFORE_IMG");
+		size_t q_img = txt_img.find(expected_jpg_tag);
+		size_t q_after = txt_img.find("UOF_AFTER_IMG");
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && d_img != NULL &&
+		                  cap_img.payloads.size() == 1 &&
+		                  cap_img.payloads[0] == synthetic_jpg &&
+		                  q_before != std::string::npos &&
+		                  q_img != std::string::npos &&
+		                  q_after != std::string::npos &&
+		                  q_before < q_img && q_img < q_after,
+		                  "UOF 1.1 图:其他对象 1024B '==' chunked JPG byte-exact OCR inline order");
+		if (d_img) doctotext_free_extracted_data(d_img);
+		doctotext_free_extractor_params(params);
 	}
 
 	if (!ok)
