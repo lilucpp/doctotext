@@ -678,6 +678,104 @@ void TestRealPPOCRv6AndCApiIntegration() {
         doctotext_free_extractor_params(xparams);
     }
 
+    // 3d. Scanned CEBX (.cebx @XDA) end-to-end page Image OCR via C API
+    {
+        doctotext_parser_type cebx_ext = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_extension("sample.cebx", &cebx_ext), 1);
+        EXPECT_EQ(cebx_ext, DOCTOTEXT_PARSER_CEBX);
+
+        cv::Mat canvas(160, 560, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(canvas, "CEBX SCAN OCR 2026", cv::Point(24, 98),
+                    cv::FONT_HERSHEY_SIMPLEX, 1.25, cv::Scalar(0, 0, 0), 3, cv::LINE_AA);
+        std::vector<uint8_t> png_bytes;
+        EXPECT_TRUE(cv::imencode(".png", canvas, png_bytes));
+
+        auto put32 = [](std::string& s, uint32_t v) {
+            s.push_back(static_cast<char>(v & 0xFF));
+            s.push_back(static_cast<char>((v >> 8) & 0xFF));
+            s.push_back(static_cast<char>((v >> 16) & 0xFF));
+            s.push_back(static_cast<char>((v >> 24) & 0xFF));
+        };
+        std::vector<std::pair<std::string, std::string>> cebx_entries;
+        cebx_entries.emplace_back("/__main.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<__main Version=\"1.2\" PhysicalModel=\"XDA\"><DocBody>"
+            "<DocRoot>/Doc_1/Document.xml</DocRoot></DocBody></__main>");
+        cebx_entries.emplace_back("/Doc_1/Document.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<Document><Pages><PageSet Count=\"1\"><Page ID=\"2\" BaseLoc=\"Page_1/Content.xml\"/></PageSet></Pages></Document>");
+        cebx_entries.emplace_back("/Doc_1/Page_1/Content.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<Page><PageRes>PageRes_1.xml</PageRes><Content><Layer>"
+            "<PageBlock ID=\"5\"><PageObject ID=\"4\" BaseRef=\"7\"/></PageBlock>"
+            "</Layer></Content></Page>");
+        cebx_entries.emplace_back("/Doc_1/Page_1/PageRes_1.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<Res BaseLoc=\"Res\"><Texts><Text ID=\"7\"><TextCode x=\"10\" y=\"20\">CEBX TEXT</TextCode></Text></Texts>"
+            "<Images><Image ID=\"10\"><Data><ImageFile>scan.png</ImageFile></Data></Image></Images></Res>");
+        cebx_entries.emplace_back("/Doc_1/Page_1/Res/scan.png",
+            std::string(reinterpret_cast<const char*>(png_bytes.data()), png_bytes.size()));
+
+        std::string nt_raw;
+        put32(nt_raw, static_cast<uint32_t>(cebx_entries.size()));
+        for (size_t i = 0; i < cebx_entries.size(); ++i) {
+            put32(nt_raw, static_cast<uint32_t>(i + 1u));
+            nt_raw.append(12, '\0');
+            nt_raw += cebx_entries[i].first;
+            nt_raw.push_back('\0');
+        }
+        std::string bs_data = "C.BS";
+        std::string il_raw;
+        for (size_t i = 0; i < cebx_entries.size(); ++i) {
+            il_raw.push_back(0x01); // New
+            put32(il_raw, static_cast<uint32_t>(bs_data.size()));
+            put32(il_raw, static_cast<uint32_t>(i + 1u));
+            il_raw.append(12, '\0');
+            bs_data.push_back(0);
+            put32(bs_data, static_cast<uint32_t>(cebx_entries[i].second.size()));
+            bs_data.push_back(static_cast<char>(0xFF)); // Uncompressed
+            bs_data += cebx_entries[i].second;
+        }
+        il_raw.push_back(0x0F);
+        put32(il_raw, 0u);
+        il_raw.append(16, '\0');
+
+        std::string cebx_xda;
+        cebx_xda += "@XDA";
+        cebx_xda.append(10, '\0');
+        cebx_xda.push_back(1);
+        cebx_xda.push_back(0);
+        put32(cebx_xda, 1u);
+        cebx_xda.push_back(0);
+        cebx_xda.push_back(4);
+        put32(cebx_xda, 26u);
+        const uint32_t elen = static_cast<uint32_t>(37u + nt_raw.size() + il_raw.size());
+        cebx_xda += "C.En";
+        put32(cebx_xda, elen);
+        put32(cebx_xda, 26u + elen);
+        put32(cebx_xda, 0u);
+        cebx_xda.push_back(0x00); // Uncompressed NT + IL
+        cebx_xda.append(16, '\0');
+        put32(cebx_xda, static_cast<uint32_t>(nt_raw.size()));
+        cebx_xda += nt_raw;
+        cebx_xda += il_raw;
+        cebx_xda += bs_data;
+
+        auto* cparams = doctotext_create_extractor_params();
+        doctotext_extractor_params_set_image_parser_callback(cparams, cb, &ctx);
+        doctotext_extractor_params_set_parse_document_images(cparams, 1);
+        auto* cdata = doctotext_process_file_from_buffer(cebx_xda.data(), cebx_xda.size(), cparams, nullptr);
+        EXPECT_TRUE(cdata != nullptr);
+        if (cdata) {
+            const char* raw_txt = doctotext_extracted_data_get_text(cdata);
+            const std::string ctxt = raw_txt ? raw_txt : "";
+            EXPECT_TRUE(ctxt.find("CEBX TEXT") != std::string::npos);
+            EXPECT_TRUE(ctxt.find("CEBX SCAN OCR") != std::string::npos);
+            doctotext_free_extracted_data(cdata);
+        }
+        doctotext_free_extractor_params(cparams);
+    }
+
     // 4. Embedded DOCX: with doc images enabled vs disabled
     std::string docx_with_img;
     std::string docx_no_img;

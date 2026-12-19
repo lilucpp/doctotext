@@ -116,7 +116,7 @@ void PrintVersion() {
     std::printf(
         "DocToText-Enhanced (doctotext-enh) v%s\n"
         "Built-in PP-OCRv6 OCR + Embedded File & Image Extraction.\n"
-        "Converts DOC, XLS, XLSB, PPT, RTF, ODF, OOXML, iWork, ODFXML, OfficeXML, OFD, UOF, XPS/OXPS, PDF, EML, HTML, and Images to plain text.\n",
+        "Converts DOC, XLS, XLSB, PPT, RTF, ODF, OOXML, iWork, ODFXML, OfficeXML, OFD, UOF, XPS/OXPS, CEBX, PDF, EML, HTML, and Images to plain text.\n",
         kVersionStr);
 }
 
@@ -126,7 +126,7 @@ void PrintHelp() {
     std::printf("FILE\t\tname of file to convert\n\n");
     std::printf("Document Options:\n");
     std::printf("  --meta\t\t\textract metadata instead of text.\n");
-    std::printf("  --rtf/--odf/--ooxml/--xls/--xlsb/--iwork/--ppt/--doc/--html/--pdf/--eml/--odfxml/--officexml/--ofd/--uof/--xps/--txt/--image\n");
+    std::printf("  --rtf/--odf/--ooxml/--xls/--xlsb/--iwork/--ppt/--doc/--html/--pdf/--eml/--odfxml/--officexml/--ofd/--uof/--xps/--cebx/--txt/--image\n");
     std::printf("\t\t\t\ttry to parse as specified format first.\n");
     std::printf("  --table-style=[one-row|one-col|table-look]\tselect how tables are rendered (default: table-look).\n");
     std::printf("  --url-style=[text-only|extended|underscored]\tselect how hyperlinks are rendered (default: underscored).\n");
@@ -207,6 +207,7 @@ bool ParseArgs(int argc, char* argv[], EnhOptions& opts, int& exit_code) {
         else if (arg == "--ofd") opts.parser_type = DOCTOTEXT_PARSER_OFD;
         else if (arg == "--uof") opts.parser_type = DOCTOTEXT_PARSER_UOF;
         else if (arg == "--xps") opts.parser_type = DOCTOTEXT_PARSER_XPS;
+        else if (arg == "--cebx") opts.parser_type = DOCTOTEXT_PARSER_CEBX;
         else if (arg == "--odf" || arg == "--ooxml") opts.parser_type = DOCTOTEXT_PARSER_ODF_OOXML;
         else if (arg == "--xls") opts.parser_type = DOCTOTEXT_PARSER_XLS;
         else if (arg == "--xlsb") opts.parser_type = DOCTOTEXT_PARSER_XLSB;

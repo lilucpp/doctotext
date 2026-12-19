@@ -73,6 +73,7 @@ const char* DOCTOTEXT_CALL doctotext_parser_type_name(doctotext_parser_type pars
 		case DOCTOTEXT_PARSER_UOF: return "UOF";
 		case DOCTOTEXT_PARSER_XPS: return "XPS";
 		case DOCTOTEXT_PARSER_OFFICEXML: return "OFFICEXML";
+		case DOCTOTEXT_PARSER_CEBX: return "CEBX";
 		default: return "UNKNOWN";
 	}
 }

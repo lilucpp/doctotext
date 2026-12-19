@@ -52,7 +52,7 @@ static void version()
 {
 	printf("DocToText v%s\n"
 		"Converts DOC, XLS, XLSB, PPT, RTF, ODF (ODT, ODS, ODP, ODG), OOXML (DOCX, XLSX, PPTX),\n"
-		"iWork (PAGES, NUMBERS, KEY), ODFXML, OfficeXML (WordML/SpreadsheetML/FlatOPC), OFD, UOF (UOF, UOT, UOS, UOP), XPS (XPS, OXPS), PDF, EML, HTML, and Images to plain text.\n"
+		"iWork (PAGES, NUMBERS, KEY), ODFXML, OfficeXML (WordML/SpreadsheetML/FlatOPC), OFD, UOF (UOF, UOT, UOS, UOP), XPS (XPS, OXPS), CEBX, PDF, EML, HTML, and Images to plain text.\n"
 		"Copyright (c) 2006-2013 SILVERCODERS(R) (http://silvercoders.com)\n"
 		"Modernized and maintained by lithiumFlower (2020-2022) and lilucpp (2025-present)\n",
 		VERSION);
@@ -81,6 +81,7 @@ static void help()
 	printf("--ofd\ttry to parse as OFD (GB/T 33190) document first.\n");
 	printf("--uof\ttry to parse as UOF (UOF/UOT/UOS/UOP) document first.\n");
 	printf("--xps\ttry to parse as XPS/OpenXPS (XPS/OXPS) document first.\n");
+	printf("--cebx\ttry to parse as Founder Apabi CEBX document first.\n");
 	printf("--txt\ttry to parse as plain text document first.\n");
 	printf("--image\ttry to parse as image document first.\n");
 	printf("--table-style=[one-row|one-col|table-look]\tselect how tables are rendered (default: table-look).\n");
@@ -192,6 +193,8 @@ int main(int argc, char* argv[])
 			parser_type = PlainTextExtractor::PARSER_UOF;
 		else if (arg == "--xps")
 			parser_type = PlainTextExtractor::PARSER_XPS;
+		else if (arg == "--cebx")
+			parser_type = PlainTextExtractor::PARSER_CEBX;
 		else if (arg == "--txt")
 			parser_type = PlainTextExtractor::PARSER_TXT;
 		else if (arg == "--image")

@@ -52,6 +52,7 @@
 #include "uof_parser.h"
 #include "xps_parser.h"
 #include "officexml_parser.h"
+#include "cebx_parser.h"
 #include <iostream>
 #include <memory>
 #include <stdio.h>
@@ -553,6 +554,30 @@ struct PlainTextExtractor::Implementation
 		return false;
 	}
 
+	bool isCEBX(CEBXParser& cebx, bool& error, ParserType& parser_type)
+	{
+		if (m_verbose_logging)
+			cebx.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			cebx.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			cebx.setManageXmlParser(false);
+		if (m_has_password)
+			cebx.setPassword(m_password);
+		bool is_cebx = cebx.isCEBX();
+		if (cebx.error())
+		{
+			error = true;
+			return false;
+		}
+		if (is_cebx)
+		{
+			parser_type = PARSER_CEBX;
+			return true;
+		}
+		return false;
+	}
+
 	bool parseOFD(OFDParser& ofd, std::string& text)
 	{
 		if (m_verbose_logging)
@@ -614,6 +639,27 @@ struct PlainTextExtractor::Implementation
 		m_links.clear();
 		oxml.getLinks(m_links);
 		return oxml.error();
+	}
+
+	bool parseCEBX(CEBXParser& cebx, std::string& text)
+	{
+		if (m_verbose_logging)
+			cebx.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			cebx.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			cebx.setManageXmlParser(false);
+		if (m_image_callback && m_formatting_style.parse_document_images)
+			cebx.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			cebx.setPassword(m_password);
+		*m_log_stream << "Using CEBX parser.\n";
+		text = cebx.plainText(m_xml_parse_mode, m_formatting_style);
+		if (cebx.encrypted())
+			m_is_encrypted = true;
+		m_links.clear();
+		cebx.getLinks(m_links);
+		return cebx.error();
 	}
 
 	bool parseUOF(UOFParser& uof, std::string& text)
@@ -1068,6 +1114,23 @@ struct PlainTextExtractor::Implementation
 		return oxml.error();
 	}
 
+	bool parseCEBXMetadata(CEBXParser& cebx, Metadata& metadata)
+	{
+		if (m_verbose_logging)
+			cebx.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			cebx.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			cebx.setManageXmlParser(false);
+		if (m_has_password)
+			cebx.setPassword(m_password);
+		*m_log_stream << "Using CEBX parser.\n";
+		metadata = cebx.metaData();
+		if (cebx.encrypted())
+			m_is_encrypted = true;
+		return cebx.error();
+	}
+
 	bool detectByContent(const std::string* file_name,
 	                     const char* buffer,
 	                     size_t size,
@@ -1228,6 +1291,12 @@ bool PlainTextExtractor::probeFile(const std::string& file_name, ParserType& par
 			is_encrypted = xps.isEncryptedFile();
 			break;
 		}
+		case PARSER_CEBX:
+		{
+			CEBXParser cebx(file_name);
+			is_encrypted = cebx.isEncryptedFile();
+			break;
+		}
 		default:
 			is_encrypted = false;
 			break;
@@ -1268,6 +1337,8 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 		parser_type = PARSER_OFD;
 	else if (ext == "xps" || ext == "oxps")
 		parser_type = PARSER_XPS;
+	else if (ext == "cebx")
+		parser_type = PARSER_CEBX;
 	else if (ext == "uof" || ext == "uot" || ext == "uos" || ext == "uop" ||
 	         ext == "uott" || ext == "uost" || ext == "uopt")
 		parser_type = PARSER_UOF;
@@ -1451,6 +1522,13 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 	{
 		std::unique_ptr<RTFParser> p = makeProbeParser<RTFParser>(file_name, buffer, size);
 		if (isRTF(*p, error, parser_type))
+			return true;
+		if (error)
+			return false;
+	}
+	{
+		std::unique_ptr<CEBXParser> p = makeProbeParser<CEBXParser>(file_name, buffer, size);
+		if (isCEBX(*p, error, parser_type))
 			return true;
 		if (error)
 			return false;
@@ -1729,6 +1807,11 @@ bool PlainTextExtractor::Implementation::runSingleParser(ParserType parser_type,
 		{
 			std::unique_ptr<OfficeXMLParser> oxml = makeProbeParser<OfficeXMLParser>(file_name, buffer, size);
 			return parseOfficeXML(*oxml, text);
+		}
+		case PARSER_CEBX:
+		{
+			std::unique_ptr<CEBXParser> cebx = makeProbeParser<CEBXParser>(file_name, buffer, size);
+			return parseCEBX(*cebx, text);
 		}
 		case PARSER_IMAGE:
 		{
@@ -2078,6 +2161,12 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 			error = impl->parseOfficeXMLMetadata(oxml, metadata);
 			break;
 		}
+		case PARSER_CEBX:
+		{
+			CEBXParser cebx(file_name);
+			error = impl->parseCEBXMetadata(cebx, metadata);
+			break;
+		}
 		case PARSER_ARCHIVE:
 		{
 			logArchiveUnsupported(*impl->m_log_stream, true);
@@ -2294,6 +2383,12 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 		{
 			OfficeXMLParser oxml(buffer, size);
 			error = impl->parseOfficeXMLMetadata(oxml, metadata);
+			break;
+		}
+		case PARSER_CEBX:
+		{
+			CEBXParser cebx(buffer, size);
+			error = impl->parseCEBXMetadata(cebx, metadata);
 			break;
 		}
 		case PARSER_ARCHIVE:

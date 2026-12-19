@@ -91,7 +91,8 @@ namespace doctotext
 				PARSER_OFD,
 				PARSER_UOF,
 				PARSER_XPS,
-				PARSER_OFFICEXML
+				PARSER_OFFICEXML,
+				PARSER_CEBX
 			};
 
 			/**

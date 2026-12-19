@@ -1547,6 +1547,271 @@ int main()
 		std::remove(p_plain.c_str());
 	}
 
+	// 10. CEBXParser (Founder @XDA container, ZLIB streams, StructureRoot + PageBlock fallback,
+	//     Cover exclusion, Image OCR, URI link, Metadata, incremental Entry, and Encryption detection)
+	{
+		struct XdaItemSpec
+		{
+			uint8_t op; // 1=New, 2=Append, 3=Replace, 4=Delete
+			std::string path;
+			std::string payload;
+			bool encrypted_ecs;
+		};
+		auto zlib_compress_str = [](const std::string& raw) -> std::string {
+			uLongf dest_len = compressBound(static_cast<uLong>(raw.size()));
+			std::string out(dest_len, '\0');
+			if (compress2(reinterpret_cast<Bytef*>(&out[0]), &dest_len,
+			              reinterpret_cast<const Bytef*>(raw.data()),
+			              static_cast<uLong>(raw.size()), Z_BEST_COMPRESSION) != Z_OK)
+			{
+				return "";
+			}
+			out.resize(dest_len);
+			return out;
+		};
+		auto build_xda = [&](const std::vector<std::vector<XdaItemSpec> >& batches) -> std::string {
+			std::string out;
+			// XDA Header (26 bytes with BitsParam=4)
+			out += "@XDA";
+			out.append(10, '\0');
+			out.push_back(1); // MajorVersion=1
+			out.push_back(0); // MinorVersion=0
+			push_u32_le(out, static_cast<uint32_t>(batches.size()));
+			out.push_back(0); // EntryNameTableType
+			out.push_back(4); // BitsParam=4
+			push_u32_le(out, 26u);
+
+			size_t next_patch_pos = 0;
+			for (size_t b = 0; b < batches.size(); ++b)
+			{
+				uint32_t entry_off = static_cast<uint32_t>(out.size());
+				if (next_patch_pos != 0)
+				{
+					out[next_patch_pos + 0] = static_cast<char>(entry_off & 0xFF);
+					out[next_patch_pos + 1] = static_cast<char>((entry_off >> 8) & 0xFF);
+					out[next_patch_pos + 2] = static_cast<char>((entry_off >> 16) & 0xFF);
+					out[next_patch_pos + 3] = static_cast<char>((entry_off >> 24) & 0xFF);
+				}
+				const std::vector<XdaItemSpec>& items = batches[b];
+				std::string nt_raw;
+				push_u32_le(nt_raw, static_cast<uint32_t>(items.size()));
+				for (size_t i = 0; i < items.size(); ++i)
+				{
+					push_u32_le(nt_raw, static_cast<uint32_t>(i + 1u));
+					nt_raw.append(12, '\0');
+					nt_raw += items[i].path;
+					nt_raw.push_back('\0');
+				}
+				std::string nt_z = zlib_compress_str(nt_raw);
+
+				std::string bs_data = "C.BS";
+				std::string il_raw;
+				for (size_t i = 0; i < items.size(); ++i)
+				{
+					uint32_t item_off = static_cast<uint32_t>(bs_data.size());
+					il_raw.push_back(static_cast<char>(items[i].op & 0x0Fu));
+					push_u32_le(il_raw, item_off);
+					push_u32_le(il_raw, static_cast<uint32_t>(i + 1u));
+					il_raw.append(12, '\0');
+
+					if (items[i].op != 4u)
+					{
+						std::string stream_payload = items[i].encrypted_ecs
+							? items[i].payload
+							: zlib_compress_str(items[i].payload);
+						bs_data.push_back(0); // CheckSum
+						push_u32_le(bs_data, static_cast<uint32_t>(stream_payload.size()));
+						if (items[i].encrypted_ecs)
+							bs_data.push_back(static_cast<char>(0x80u));
+						else
+							bs_data.push_back(0x02); // ZLIB
+						bs_data.push_back(static_cast<char>(0xFFu));
+						bs_data += stream_payload;
+					}
+				}
+				// End operator
+				il_raw.push_back(0x0F);
+				push_u32_le(il_raw, 0u);
+				il_raw.append(16, '\0');
+				std::string il_z = zlib_compress_str(il_raw);
+
+				uint32_t entry_len = static_cast<uint32_t>(37u + nt_z.size() + il_z.size());
+				uint32_t bs_off = entry_off + entry_len;
+				out += "C.En";
+				push_u32_le(out, entry_len);
+				push_u32_le(out, bs_off);
+				next_patch_pos = out.size();
+				push_u32_le(out, 0u); // Next placeholder
+				out.push_back(0x03);   // Compress NT + IL
+				out.append(16, '\0');  // CheckSum
+				push_u32_le(out, static_cast<uint32_t>(nt_z.size()));
+				out += nt_z;
+				out += il_z;
+				out += bs_data;
+			}
+			return out;
+		};
+
+		const std::string p_cebx = "/tmp/doctotext_unit_sample.cebx";
+		const std::string p_cebx_enc_ecs = "/tmp/doctotext_unit_enc_ecs.cebx";
+		const std::string p_cebx_enc_sec = "/tmp/doctotext_unit_enc_sec.cebx";
+		const std::string dummy_png("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 16);
+
+		std::vector<XdaItemSpec> batch1 = {
+			{1, "/__main.xml",
+			 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			 "<__main Version=\"1.2\" PhysicalModel=\"XDA\" SubsetType=\"CEBX_Full\">"
+			 "<DocBody><DocInfo><Title>CebxManualTitle</Title><Author>CebxAuthor</Author>"
+			 "<CreatorInfo><Creator>TestMaker</Creator><CreationDate>2026-12-19</CreationDate></CreatorInfo>"
+			 "<Cover>/DocInfoCover.png</Cover></DocInfo>"
+			 "<DocRoot>/Doc_1/Document.xml</DocRoot></DocBody></__main>", false},
+			{1, "/DocInfoCover.png", dummy_png, false},
+			{1, "/Doc_1/Document.xml",
+			 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			 "<Document><Pages><PageSet Count=\"1\"><Page ID=\"2\" BaseLoc=\"Page_1/Content.xml\"/></PageSet></Pages>"
+			 "<StructureRoot>StructureRoot.xml</StructureRoot></Document>", false},
+			{1, "/Doc_1/StructureRoot.xml",
+			 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			 "<StructureRoot><Story Name=\"S1\"><Section Name=\"Sec1\">"
+			 "<Paragraph Name=\"P1\"><Fragment PageID=\"2\"><Marker Type=\"Tab\" Value=\"1\"/>"
+			 "<Piece><ReferenceBlockList>[5]</ReferenceBlockList></Piece></Fragment></Paragraph>"
+			 "</Section></Story></StructureRoot>", false},
+			{1, "/Doc_1/Page_1/Content.xml",
+			 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			 "<Page><PageRes>PageRes_1.xml</PageRes><Content><Layer>"
+			 "<PageBlock ID=\"5\"><PageObject ID=\"4\" BaseRef=\"7\"/></PageBlock>"
+			 "<PageBlock ID=\"99\"><PageObject ID=\"98\" BaseRef=\"77\"/></PageBlock>"
+			 "</Layer><Actions><Action Event=\"LMD\"><URI URI=\"https://example.org/cebx\"/></Action></Actions>"
+			 "</Content></Page>", false},
+			{1, "/Doc_1/Page_1/PageRes_1.xml",
+			 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			 "<Res BaseLoc=\"Res\"><Texts>"
+			 "<Text ID=\"7\"><TextCode x=\"10\" y=\"20\">Stale</TextCode></Text>"
+			 "<Text ID=\"77\"><TextCode x=\"10\" y=\"60\">Unlinked</TextCode><TextCode x=\"30\">Block</TextCode></Text>"
+			 "</Texts><Images><Image ID=\"10\"><Data><ImageFile>page_scan.png</ImageFile></Data></Image></Images></Res>", false},
+			{1, "/Doc_1/Page_1/Res/Page_Scan.PNG", dummy_png, false}
+		};
+		// Incremental Entry 2 updates PageRes_1.xml with updated text and exercises multi-Entry linking
+		// plus case-insensitive VFS image lookup and <Cover> exclusion.
+		std::vector<XdaItemSpec> batch2 = {
+			{3, "/Doc_1/Page_1/PageRes_1.xml",
+			 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			 "<Res BaseLoc=\"Res\"><Texts>"
+			 "<Text ID=\"7\"><TextCode x=\"10\" y=\"20\">CebxStruct</TextCode><TextCode x=\"40\">Para</TextCode></Text>"
+			 "<Text ID=\"77\"><TextCode x=\"10\" y=\"60\">Unlinked</TextCode><TextCode x=\"30\">Block</TextCode></Text>"
+			 "</Texts><Images>"
+			 "<Image ID=\"9\"><Data><ImageFile>/docinfocover.png</ImageFile></Data></Image>"
+			 "<Image ID=\"10\"><Data><ImageFile>page_scan.png</ImageFile></Data></Image>"
+			 "</Images></Res>", false}
+		};
+		{
+			std::string bytes = build_xda({batch1, batch2});
+			std::FILE* fp = std::fopen(p_cebx.c_str(), "wb");
+			ok &= assert_true(fp != NULL && std::fwrite(bytes.data(), 1, bytes.size(), fp) == bytes.size(), "write cebx");
+			if (fp) (void)std::fclose(fp);
+		}
+
+		// Encrypted variant 1: ECS 0x80
+		{
+			std::vector<XdaItemSpec> enc_batch = {
+				{1, "/__main.xml", "cipherbytes", true}
+			};
+			std::string bytes = build_xda({enc_batch});
+			std::FILE* fp = std::fopen(p_cebx_enc_ecs.c_str(), "wb");
+			ok &= assert_true(fp != NULL && std::fwrite(bytes.data(), 1, bytes.size(), fp) == bytes.size(), "write enc ecs cebx");
+			if (fp) (void)std::fclose(fp);
+		}
+		// Encrypted variant 2: LocalSecurity XML
+		{
+			std::vector<XdaItemSpec> sec_batch = {
+				{1, "/__main.xml",
+				 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><__main Version=\"1.2\" PhysicalModel=\"XDA\">"
+				 "<DocBody><DocRoot>/Doc_1/Document.xml</DocRoot></DocBody></__main>", false},
+				{1, "/Doc_1/Document.xml",
+				 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Document><Security><LocalSecurity/></Security>"
+				 "<Pages><PageSet Count=\"1\"><Page ID=\"2\" BaseLoc=\"Page_1/Content.xml\"/></PageSet></Pages></Document>", false}
+			};
+			std::string bytes = build_xda({sec_batch});
+			std::FILE* fp = std::fopen(p_cebx_enc_sec.c_str(), "wb");
+			ok &= assert_true(fp != NULL && std::fwrite(bytes.data(), 1, bytes.size(), fp) == bytes.size(), "write enc sec cebx");
+			if (fp) (void)std::fclose(fp);
+		}
+
+		struct CebxImgCtx
+		{
+			std::vector<std::string> seen_names;
+		} img_ctx;
+		auto img_cb = [](const std::string& name, const char*, size_t, void* ud) -> std::string {
+			CebxImgCtx* c = static_cast<CebxImgCtx*>(ud);
+			c->seen_names.push_back(name);
+			return "CebxImageOcrToken";
+		};
+
+		PlainTextExtractor ext;
+		ext.setParseDocumentImages(true);
+		ext.setImageParserCallback(img_cb, &img_ctx);
+		PlainTextExtractor::ParserType pt = PlainTextExtractor::PARSER_AUTO;
+		ok &= assert_true(ext.parserTypeByFileContent(p_cebx, pt) && pt == PlainTextExtractor::PARSER_CEBX,
+		                  "CEBX content sniffing");
+
+		std::string cebx_txt;
+		ok &= assert_true(ext.processFile(p_cebx, cebx_txt), "CEBX processFile");
+		ok &= assert_true(cebx_txt.find("CebxStructPara") != std::string::npos, "CEBX StructureRoot incremental text");
+		ok &= assert_true(cebx_txt.find("UnlinkedBlock") != std::string::npos, "CEBX unvisited PageBlock fallback");
+		ok &= assert_true(cebx_txt.find("CebxImageOcrToken") != std::string::npos, "CEBX page image OCR");
+		ok &= assert_true(img_ctx.seen_names.size() == 1 && img_ctx.seen_names[0].find("page_scan.png") != std::string::npos,
+		                  "CEBX Cover thumbnail excluded from OCR (case-insensitive)");
+
+		const std::string p_cebx_enc_main = "/tmp/doctotext_unit_enc_main.cebx";
+		{
+			std::vector<XdaItemSpec> main_sec_batch = {
+				{1, "/__main.xml",
+				 "<?xml version=\"1.0\" encoding=\"UTF-8\"?><__main Version=\"1.2\" PhysicalModel=\"XDA\">"
+				 "<DocBody><Security><DRMSecurity/></Security><DocRoot>/Doc_1/Document.xml</DocRoot></DocBody></__main>", false}
+			};
+			std::string bytes = build_xda({main_sec_batch});
+			std::FILE* fp = std::fopen(p_cebx_enc_main.c_str(), "wb");
+			ok &= assert_true(fp != NULL && std::fwrite(bytes.data(), 1, bytes.size(), fp) == bytes.size(), "write enc main cebx");
+			if (fp) (void)std::fclose(fp);
+		}
+
+		std::vector<Link> links;
+		ext.getParsedLinks(links);
+		bool found_uri = false;
+		for (size_t i = 0; i < links.size(); ++i)
+		{
+			if (std::string(links[i].getLinkUrl()) == "https://example.org/cebx")
+				found_uri = true;
+		}
+		ok &= assert_true(found_uri, "CEBX URI hyperlink extraction");
+
+		Metadata cm;
+		ok &= assert_true(ext.extractMetadata(p_cebx, cm), "CEBX extractMetadata");
+		ok &= assert_true(std::string(cm.author()) == "CebxAuthor", "CEBX author metadata");
+		ok &= assert_true(cm.pageCount() == 1, "CEBX page count metadata");
+
+		// Encryption detection (both ECS 0x80 and LocalSecurity XML) via C API
+		DocToTextExtractorParams* params = doctotext_create_extractor_params();
+		doctotext_status st1 = DOCTOTEXT_STATUS_OK;
+		doctotext_status st2 = DOCTOTEXT_STATUS_OK;
+		doctotext_status st3 = DOCTOTEXT_STATUS_OK;
+		ok &= assert_true(doctotext_process_file_ex(p_cebx_enc_ecs.c_str(), params, &st1, NULL) == NULL &&
+		                  st1 == DOCTOTEXT_STATUS_ENCRYPTED,
+		                  "CEBX ECS 0x80 -> DOCTOTEXT_STATUS_ENCRYPTED");
+		ok &= assert_true(doctotext_process_file_ex(p_cebx_enc_sec.c_str(), params, &st2, NULL) == NULL &&
+		                  st2 == DOCTOTEXT_STATUS_ENCRYPTED,
+		                  "CEBX LocalSecurity -> DOCTOTEXT_STATUS_ENCRYPTED");
+		ok &= assert_true(doctotext_process_file_ex(p_cebx_enc_main.c_str(), params, &st3, NULL) == NULL &&
+		                  st3 == DOCTOTEXT_STATUS_ENCRYPTED,
+		                  "CEBX __main DRMSecurity -> DOCTOTEXT_STATUS_ENCRYPTED");
+		doctotext_free_extractor_params(params);
+
+		(void)std::remove(p_cebx.c_str());
+		(void)std::remove(p_cebx_enc_ecs.c_str());
+		(void)std::remove(p_cebx_enc_sec.c_str());
+		(void)std::remove(p_cebx_enc_main.c_str());
+	}
+
 	if (!ok)
 		return 1;
 	std::cout << "ofd_uof_test PASSED.\n";
