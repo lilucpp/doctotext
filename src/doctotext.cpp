@@ -52,7 +52,7 @@ static void version()
 {
 	printf("DocToText v%s\n"
 		"Converts DOC, XLS, XLSB, PPT, RTF, ODF (ODT, ODS, ODP, ODG), OOXML (DOCX, XLSX, PPTX),\n"
-		"iWork (PAGES, NUMBERS, KEY), ODFXML, OFD, UOF (UOF, UOT, UOS, UOP), XPS (XPS, OXPS), PDF, EML, HTML, and Images to plain text.\n"
+		"iWork (PAGES, NUMBERS, KEY), ODFXML, OfficeXML (WordML/SpreadsheetML/FlatOPC), OFD, UOF (UOF, UOT, UOS, UOP), XPS (XPS, OXPS), PDF, EML, HTML, and Images to plain text.\n"
 		"Copyright (c) 2006-2013 SILVERCODERS(R) (http://silvercoders.com)\n"
 		"Modernized and maintained by lithiumFlower (2020-2022) and lilucpp (2025-present)\n",
 		VERSION);
@@ -77,6 +77,7 @@ static void help()
 	printf("--pdf\ttry to parse as PDF document first.\n");
 	printf("--eml\ttry to parse as EML document first.\n");
 	printf("--odfxml\ttry to parse as ODFXML (Open Document Flat XML) document first.\n");
+	printf("--officexml\ttry to parse as Microsoft/WPS Office XML (WordML/SpreadsheetML/FlatOPC) document first.\n");
 	printf("--ofd\ttry to parse as OFD (GB/T 33190) document first.\n");
 	printf("--uof\ttry to parse as UOF (UOF/UOT/UOS/UOP) document first.\n");
 	printf("--xps\ttry to parse as XPS/OpenXPS (XPS/OXPS) document first.\n");
@@ -165,6 +166,8 @@ int main(int argc, char* argv[])
 			parser_type = PlainTextExtractor::PARSER_RTF;
 		else if (arg == "--odfxml")
 			parser_type = PlainTextExtractor::PARSER_ODFXML;
+		else if (arg == "--officexml")
+			parser_type = PlainTextExtractor::PARSER_OFFICEXML;
 		else if (arg == "--odf" || arg == "--ooxml")
 			parser_type = PlainTextExtractor::PARSER_ODF_OOXML;
 		else if (arg == "--xls")

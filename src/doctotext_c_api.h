@@ -54,6 +54,7 @@ typedef int doctotext_parser_type;
 #define DOCTOTEXT_PARSER_OFD 15
 #define DOCTOTEXT_PARSER_UOF 16
 #define DOCTOTEXT_PARSER_XPS 17
+#define DOCTOTEXT_PARSER_OFFICEXML 18
 
 /**
  * @brief Returns human-readable name for given parser type ID (e.g. "PDF", "ODF_OOXML", "ARCHIVE", "IMAGE").

@@ -1413,6 +1413,140 @@ int main()
 		std::remove(p_oxps.c_str());
 	}
 
+	// 9. OfficeXML (Word 2003 WordML + wx:sect + delText + hlink + binData PNG OCR, Excel 2003 SpreadsheetML, Flat OPC pkg:package)
+	{
+		const std::string p_wml = "/tmp/test_word2003.xml";
+		const std::string p_sml = "/tmp/test_excel2003.xml";
+		const std::string p_fopc = "/tmp/test_flatopc.xml";
+		const std::string p_plain = "/tmp/test_plain_config.xml";
+
+		const std::string tiny_png_b64 =
+			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+		const std::string wordml =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+			"<?mso-application progid=\"Word.Document\"?>\r\n"
+			"<w:wordDocument xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\" "
+			"xmlns:wx=\"http://schemas.microsoft.com/office/word/2003/auxHint\" "
+			"xmlns:v=\"urn:schemas-microsoft-com:vml\" "
+			"xmlns:o=\"urn:schemas-microsoft-com:office:office\">"
+			"<o:DocumentProperties><o:Author>WmlAuthor</o:Author><o:Title>WmlTitle</o:Title>"
+			"<o:Created>2024-03-04T05:06:07Z</o:Created></o:DocumentProperties>"
+			"<w:body><wx:sect>"
+			"<w:p><w:r><w:t>WML_BODY_LINE1</w:t></w:r><w:del><w:r><w:delText>WML_DELETED_SKIP</w:delText></w:r></w:del></w:p>"
+			"<w:p><w:hlink w:dest=\"https://example.org/wml-link\"><w:r><w:t>WML_LINK_TXT</w:t></w:r></w:hlink></w:p>"
+			"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>CellA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>CellB</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+			"<w:p><w:r><w:pict><w:binData w:name=\"wordml://02000001.png\">" + tiny_png_b64 + "</w:binData>"
+			"<v:imagedata src=\"wordml://02000001.png\"/></w:pict></w:r></w:p>"
+			"</wx:sect></w:body></w:wordDocument>";
+
+		const std::string excelml =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+			"<?mso-application progid=\"Excel.Sheet\"?>\n"
+			"<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">"
+			"<DocumentProperties xmlns=\"urn:schemas-microsoft-com:office:office\"><Author>SmlAuthor</Author></DocumentProperties>"
+			"<Worksheet ss:Name=\"MainSheet\"><Table>"
+			"<Row><Cell><Data ss:Type=\"String\">SML_COL1</Data></Cell><Cell ss:Index=\"3\" ss:HRef=\"https://example.org/sml\"><Data ss:Type=\"String\">SML_COL3</Data></Cell></Row>"
+			"</Table></Worksheet></Workbook>";
+
+		const std::string flatopc =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+			"<?mso-application progid=\"Word.Document\"?>\n"
+			"<pkg:package xmlns:pkg=\"http://schemas.microsoft.com/office/2006/xmlPackage\">"
+			"<pkg:part pkg:name=\"/_rels/.rels\" pkg:contentType=\"application/vnd.openxmlformats-package.relationships+xml\"><pkg:xmlData>"
+			"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+			"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>"
+			"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>"
+			"</Relationships></pkg:xmlData></pkg:part>"
+			"<pkg:part pkg:name=\"/word/document.xml\" pkg:contentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"><pkg:xmlData>"
+			"<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">"
+			"<w:body><w:p><w:r><w:t>FLATOPC_BODY_2026</w:t></w:r><w:r><w:drawing><a:blip r:embed=\"rImg1\"/></w:drawing></w:r></w:p></w:body></w:document>"
+			"</pkg:xmlData></pkg:part>"
+			"<pkg:part pkg:name=\"/word/_rels/document.xml.rels\" pkg:contentType=\"application/vnd.openxmlformats-package.relationships+xml\"><pkg:xmlData>"
+			"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+			"<Relationship Id=\"rImg1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/>"
+			"</Relationships></pkg:xmlData></pkg:part>"
+			"<pkg:part pkg:name=\"/docProps/core.xml\" pkg:contentType=\"application/vnd.openxmlformats-package.core-properties+xml\"><pkg:xmlData>"
+			"<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
+			"<dc:creator>FlatOpcAuthor</dc:creator></cp:coreProperties>"
+			"</pkg:xmlData></pkg:part>"
+			"<pkg:part pkg:name=\"/word/media/image1.png\" pkg:contentType=\"image/png\"><pkg:binaryData>" + tiny_png_b64 + "</pkg:binaryData></pkg:part>"
+			"</pkg:package>";
+
+		const std::string plain_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><config><port>8080</port></config>";
+
+		ok &= assert_true(write_temp_file(p_wml, wordml), "write temp wordml");
+		ok &= assert_true(write_temp_file(p_sml, excelml), "write temp spreadsheetml");
+		ok &= assert_true(write_temp_file(p_fopc, flatopc), "write temp flatopc");
+		ok &= assert_true(write_temp_file(p_plain, plain_xml), "write temp plain xml");
+
+		doctotext_parser_type pt = DOCTOTEXT_PARSER_AUTO;
+		int enc = 0;
+		ok &= assert_true(std::strcmp(doctotext_parser_type_name(DOCTOTEXT_PARSER_OFFICEXML), "OFFICEXML") == 0, "OFFICEXML parser name");
+		ok &= assert_true(doctotext_probe_file(p_wml.c_str(), &pt, &enc) == 1 && pt == DOCTOTEXT_PARSER_OFFICEXML && enc == 0, "probe Word2003 ML");
+		ok &= assert_true(doctotext_probe_file(p_sml.c_str(), &pt, &enc) == 1 && pt == DOCTOTEXT_PARSER_OFFICEXML && enc == 0, "probe Excel2003 ML");
+		ok &= assert_true(doctotext_probe_file(p_fopc.c_str(), &pt, &enc) == 1 && pt == DOCTOTEXT_PARSER_OFFICEXML && enc == 0, "probe Flat OPC");
+		ok &= assert_true(doctotext_parser_type_by_file_content_from_buffer(plain_xml.data(), plain_xml.size(), &pt) == 0, "plain config XML not misidentified");
+
+		int wml_imgs = 0;
+		DocToTextExtractorParams* params = doctotext_create_extractor_params();
+		doctotext_extractor_params_set_parse_document_images(params, 1);
+		doctotext_extractor_params_set_image_parser_callback(params, &test_image_cb, &wml_imgs);
+		doctotext_status st = DOCTOTEXT_STATUS_OK;
+		DocToTextExtractedData* wd = doctotext_process_file_ex(p_wml.c_str(), params, &st, NULL);
+		std::string wt = wd ? doctotext_extracted_data_get_text(wd) : "";
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && wd != NULL, "Word2003 ML extraction OK");
+		ok &= assert_true(wt.find("WML_BODY_LINE1") != std::string::npos &&
+		                  wt.find("WML_DELETED_SKIP") == std::string::npos &&
+		                  wt.find("CellA\tCellB") != std::string::npos &&
+		                  wt.find("WmlAuthor") == std::string::npos &&
+		                  wt.find("[IMG:wordml://02000001.png:") != std::string::npos &&
+		                  wml_imgs == 1,
+		                  "Word2003 ML body, table, deleted exclusion, no meta leak, binData OCR");
+		bool found_wml_link = false;
+		size_t wlc = wd ? doctotext_extracted_data_get_links_count(wd) : 0;
+		DocToTextLink** wlks = wd ? doctotext_extracted_data_get_links(wd) : NULL;
+		for (size_t li = 0; li < wlc && wlks; ++li)
+		{
+			if (wlks[li] && std::strcmp(doctotext_link_get_url(wlks[li]), "https://example.org/wml-link") == 0)
+				found_wml_link = true;
+		}
+		ok &= assert_true(found_wml_link, "Word2003 ML hlink extracted");
+		if (wd) doctotext_free_extracted_data(wd);
+
+		DocToTextExtractedData* sd = doctotext_process_file_ex(p_sml.c_str(), params, &st, NULL);
+		std::string stxt = sd ? doctotext_extracted_data_get_text(sd) : "";
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && sd != NULL &&
+		                  stxt.find("MainSheet") != std::string::npos &&
+		                  stxt.find("SML_COL1\t\tSML_COL3") != std::string::npos,
+		                  "Excel2003 SpreadsheetML sparse columns");
+		if (sd) doctotext_free_extracted_data(sd);
+
+		int fopc_imgs = 0;
+		doctotext_extractor_params_set_image_parser_callback(params, &test_image_cb, &fopc_imgs);
+		DocToTextExtractedData* fd = doctotext_process_file_ex(p_fopc.c_str(), params, &st, NULL);
+		std::string ftxt = fd ? doctotext_extracted_data_get_text(fd) : "";
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && fd != NULL &&
+		                  ftxt.find("FLATOPC_BODY_2026") != std::string::npos &&
+		                  ftxt.find("[IMG:word/media/image1.png:") != std::string::npos &&
+		                  fopc_imgs == 1,
+		                  "Flat OPC text and media OCR");
+		if (fd) doctotext_free_extracted_data(fd);
+		doctotext_free_extractor_params(params);
+
+		PlainTextExtractor ext;
+		Metadata wm, fm;
+		ok &= assert_true(ext.extractMetadata(p_wml, wm) && std::string(wm.author()) == "WmlAuthor" &&
+		                  wm.hasField("title") && std::string(wm.getField("title").getString()) == "WmlTitle",
+		                  "Word2003 ML metadata");
+		ok &= assert_true(ext.extractMetadata(p_fopc, fm) && std::string(fm.author()) == "FlatOpcAuthor",
+		                  "Flat OPC metadata");
+
+		std::remove(p_wml.c_str());
+		std::remove(p_sml.c_str());
+		std::remove(p_fopc.c_str());
+		std::remove(p_plain.c_str());
+	}
+
 	if (!ok)
 		return 1;
 	std::cout << "ofd_uof_test PASSED.\n";

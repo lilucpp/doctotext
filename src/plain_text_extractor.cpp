@@ -51,6 +51,7 @@
 #include "ofd_parser.h"
 #include "uof_parser.h"
 #include "xps_parser.h"
+#include "officexml_parser.h"
 #include <iostream>
 #include <memory>
 #include <stdio.h>
@@ -530,6 +531,28 @@ struct PlainTextExtractor::Implementation
 		return false;
 	}
 
+	bool isOfficeXML(OfficeXMLParser& oxml, bool& error, ParserType& parser_type)
+	{
+		if (m_verbose_logging)
+			oxml.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			oxml.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			oxml.setManageXmlParser(false);
+		bool is_oxml = oxml.isOfficeXML();
+		if (oxml.error())
+		{
+			error = true;
+			return false;
+		}
+		if (is_oxml)
+		{
+			parser_type = PARSER_OFFICEXML;
+			return true;
+		}
+		return false;
+	}
+
 	bool parseOFD(OFDParser& ofd, std::string& text)
 	{
 		if (m_verbose_logging)
@@ -570,6 +593,27 @@ struct PlainTextExtractor::Implementation
 		m_links.clear();
 		xps.getLinks(m_links);
 		return xps.error();
+	}
+
+	bool parseOfficeXML(OfficeXMLParser& oxml, std::string& text)
+	{
+		if (m_verbose_logging)
+			oxml.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			oxml.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			oxml.setManageXmlParser(false);
+		if (m_image_callback && m_formatting_style.parse_document_images)
+			oxml.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			oxml.setPassword(m_password);
+		*m_log_stream << "Using OfficeXML parser.\n";
+		text = oxml.plainText(m_xml_parse_mode, m_formatting_style);
+		if (oxml.encrypted())
+			m_is_encrypted = true;
+		m_links.clear();
+		oxml.getLinks(m_links);
+		return oxml.error();
 	}
 
 	bool parseUOF(UOFParser& uof, std::string& text)
@@ -1005,6 +1049,23 @@ struct PlainTextExtractor::Implementation
 		if (xps.encrypted())
 			m_is_encrypted = true;
 		return xps.error();
+	}
+
+	bool parseOfficeXMLMetadata(OfficeXMLParser& oxml, Metadata& metadata)
+	{
+		if (m_verbose_logging)
+			oxml.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			oxml.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			oxml.setManageXmlParser(false);
+		if (m_has_password)
+			oxml.setPassword(m_password);
+		*m_log_stream << "Using OfficeXML parser.\n";
+		metadata = oxml.metaData();
+		if (oxml.encrypted())
+			m_is_encrypted = true;
+		return oxml.error();
 	}
 
 	bool detectByContent(const std::string* file_name,
@@ -1490,6 +1551,13 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 		if (error)
 			return false;
 	}
+	{
+		std::unique_ptr<OfficeXMLParser> p = makeProbeParser<OfficeXMLParser>(file_name, buffer, size);
+		if (isOfficeXML(*p, error, parser_type))
+			return true;
+		if (error)
+			return false;
+	}
 
 	if (file_name ? isArchiveBytes(file_hdr, file_hdr_len) : isArchiveBytes(buffer, size))
 	{
@@ -1656,6 +1724,11 @@ bool PlainTextExtractor::Implementation::runSingleParser(ParserType parser_type,
 		{
 			std::unique_ptr<XPSParser> xps = makeProbeParser<XPSParser>(file_name, buffer, size);
 			return parseXPS(*xps, text);
+		}
+		case PARSER_OFFICEXML:
+		{
+			std::unique_ptr<OfficeXMLParser> oxml = makeProbeParser<OfficeXMLParser>(file_name, buffer, size);
+			return parseOfficeXML(*oxml, text);
 		}
 		case PARSER_IMAGE:
 		{
@@ -1999,6 +2072,12 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 			error = impl->parseXPSMetadata(xps, metadata);
 			break;
 		}
+		case PARSER_OFFICEXML:
+		{
+			OfficeXMLParser oxml(file_name);
+			error = impl->parseOfficeXMLMetadata(oxml, metadata);
+			break;
+		}
 		case PARSER_ARCHIVE:
 		{
 			logArchiveUnsupported(*impl->m_log_stream, true);
@@ -2209,6 +2288,12 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 		{
 			XPSParser xps(buffer, size);
 			error = impl->parseXPSMetadata(xps, metadata);
+			break;
+		}
+		case PARSER_OFFICEXML:
+		{
+			OfficeXMLParser oxml(buffer, size);
+			error = impl->parseOfficeXMLMetadata(oxml, metadata);
 			break;
 		}
 		case PARSER_ARCHIVE:

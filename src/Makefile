@@ -3,7 +3,7 @@ LDFLAGS = ../3rdparty/unzip101e/ioapi.o ../3rdparty/unzip101e/unzip.o ../3rdpart
 
 COMMON_OBJECTS = data_stream.o doc_parser.o embedded_object_extractor.o entities.o exception.o list_style.o rtf_parser.o odf_ooxml_parser.o html_parser.o iwork_parser.o iwork_iwa_parser.o metadata.o misc.o xml_fixer.o doctotext_unzip.o \
 	oshared.o pdf_parser.o plain_text_extractor.o ppt_parser.o xls_parser.o xlsb_parser.o thread_safe_ole_storage.o thread_safe_ole_stream_reader.o txt_parser.o \
-	attachment.o eml_parser.o variant.o link.o odfxml_parser.o common_xml_document_parser.o xml_stream.o ofd_parser.o uof_parser.o xps_parser.o
+	attachment.o eml_parser.o variant.o link.o odfxml_parser.o common_xml_document_parser.o xml_stream.o ofd_parser.o uof_parser.o xps_parser.o officexml_parser.o
 
 ifneq (,$(filter $(ARCH),win32 win64))
 COMMON_OBJECTS += sjlj_compat.o
@@ -15,7 +15,7 @@ ALL_OBJECTS = doctotext.o doctotext_c_api.o $(COMMON_OBJECTS)
 
 HEADERS = ../version.h data_stream.h doc_parser.h embedded_object_extractor.h exception.h html_parser.h iwork_parser.h iwork_iwa_parser.h metadata.h oshared.h rtf_parser.h odf_ooxml_parser.h misc.h \
 	xml_fixer.h doctotext_unzip.h pdf_parser.h ppt_parser.h xls_parser.h xlsb_parser.h thread_safe_ole_storage.h thread_safe_ole_stream_reader.h txt_parser.h \
-	attachment.h eml_parser.h variant.h doctotext_c_api.h odfxml_parser.h xml_stream.h common_xml_document_parser.h ofd_parser.h uof_parser.h xps_parser.h xml_dom_utils.h
+	attachment.h eml_parser.h variant.h doctotext_c_api.h odfxml_parser.h xml_stream.h common_xml_document_parser.h ofd_parser.h uof_parser.h xps_parser.h officexml_parser.h xml_dom_utils.h
 
 ifneq ($(ARCH),aarch64-linux)
 CXXFLAGS += -D_GLIBCXX_USE_CXX11_ABI=0
