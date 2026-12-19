@@ -21,7 +21,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: enh/third_party/opencv/linux-x86_64
-          key: u2004-opencv-4.10.0-linux-x86_64-${{ hashFiles('scripts/build_minimal_opencv_linux.sh') }}
+          key: u2004-opencv-4.10.0-jp2-linux-x86_64-${{ hashFiles('scripts/build_minimal_opencv_linux.sh') }}
 
       - name: Fetch ONNX Runtime & Prebuilt OpenCV (if cache missed)
         run: |
@@ -30,11 +30,16 @@ jobs:
           else
             python3 scripts/fetch_enh_deps.py --platform linux-x86_64 --repo "${{ github.repository }}" || \
               python3 scripts/fetch_enh_deps.py --platform linux-x86_64 --ort-only
-            OCV_CORE="enh/third_party/opencv/linux-x86_64/lib/libopencv_core.a"
-            if [[ -f "${OCV_CORE}" ]] && nm -u "${OCV_CORE}" 2>/dev/null | grep -q "__isoc23_"; then
-              echo "::notice::Prebuilt OpenCV archive requires GLIBC_2.38 (__isoc23_*); replacing with Ubuntu 20.04 build."
-              rm -rf enh/third_party/opencv/linux-x86_64
-            fi
+          fi
+          OCV_DIR="enh/third_party/opencv/linux-x86_64"
+          OCV_CORE="${OCV_DIR}/lib/libopencv_core.a"
+          OCV_CFG="$(find "${OCV_DIR}" -name "cvconfig.h" 2>/dev/null | head -n 1 || true)"
+          if [[ -f "${OCV_CORE}" ]] && nm -u "${OCV_CORE}" 2>/dev/null | grep -q "__isoc23_"; then
+            echo "::notice::Prebuilt OpenCV archive requires GLIBC_2.38 (__isoc23_*); replacing with Ubuntu 20.04 build."
+            rm -rf "${OCV_DIR}"
+          elif [[ -d "${OCV_DIR}" ]] && { ! find "${OCV_DIR}" -name "*openjp2*.a" | grep -q . || [[ -z "${OCV_CFG}" ]] || ! grep -qE "^#define[[:space:]]+HAVE_OPENJPEG" "${OCV_CFG}" 2>/dev/null; }; then
+            echo "::notice::Cached/prebuilt OpenCV lacks OpenJPEG (JP2/J2K); replacing with fresh Ubuntu 20.04 build."
+            rm -rf "${OCV_DIR}"
           fi
 
       - name: Build, Test, and Package in Ubuntu 20.04 Container (glibc 2.31)
@@ -103,7 +108,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: enh/third_party/opencv/linux-arm64
-          key: u2004-opencv-4.10.0-linux-arm64-${{ hashFiles('scripts/build_minimal_opencv_linux.sh') }}
+          key: u2004-opencv-4.10.0-jp2-linux-arm64-${{ hashFiles('scripts/build_minimal_opencv_linux.sh') }}
 
       - name: Fetch ONNX Runtime & Prebuilt OpenCV (if cache missed)
         run: |
@@ -112,11 +117,16 @@ jobs:
           else
             python3 scripts/fetch_enh_deps.py --platform linux-arm64 --repo "${{ github.repository }}" || \
               python3 scripts/fetch_enh_deps.py --platform linux-arm64 --ort-only
-            OCV_CORE="enh/third_party/opencv/linux-arm64/lib/libopencv_core.a"
-            if [[ -f "${OCV_CORE}" ]] && nm -u "${OCV_CORE}" 2>/dev/null | grep -q "__isoc23_"; then
-              echo "::notice::Prebuilt OpenCV (arm64) requires GLIBC_2.38 (__isoc23_*); replacing with Ubuntu 20.04 build."
-              rm -rf enh/third_party/opencv/linux-arm64
-            fi
+          fi
+          OCV_DIR="enh/third_party/opencv/linux-arm64"
+          OCV_CORE="${OCV_DIR}/lib/libopencv_core.a"
+          OCV_CFG="$(find "${OCV_DIR}" -name "cvconfig.h" 2>/dev/null | head -n 1 || true)"
+          if [[ -f "${OCV_CORE}" ]] && nm -u "${OCV_CORE}" 2>/dev/null | grep -q "__isoc23_"; then
+            echo "::notice::Prebuilt OpenCV (arm64) requires GLIBC_2.38 (__isoc23_*); replacing with Ubuntu 20.04 build."
+            rm -rf "${OCV_DIR}"
+          elif [[ -d "${OCV_DIR}" ]] && { ! find "${OCV_DIR}" -name "*openjp2*.a" | grep -q . || [[ -z "${OCV_CFG}" ]] || ! grep -qE "^#define[[:space:]]+HAVE_OPENJPEG" "${OCV_CFG}" 2>/dev/null; }; then
+            echo "::notice::Cached/prebuilt OpenCV (arm64) lacks OpenJPEG (JP2/J2K); replacing with fresh Ubuntu 20.04 build."
+            rm -rf "${OCV_DIR}"
           fi
 
       - name: Build, Test, and Package in Ubuntu 20.04 Container (glibc 2.31)
@@ -208,8 +218,9 @@ jobs:
       - name: Fetch OpenCV & ONNX Runtime
         run: |
           if ! python3 scripts/fetch_enh_deps.py --platform windows-x64 --repo "${{ github.repository }}"; then
-            echo "::notice::Minimal static OpenCV (win64) not found in release; falling back to MSYS2 opencv."
-            pacman -S --noconfirm --needed mingw-w64-x86_64-opencv
+            echo "::notice::Minimal static OpenCV (win64) with OpenJPEG not available in release; falling back to MSYS2 opencv."
+            rm -rf enh/third_party/opencv/windows-x64
+            pacman -S --noconfirm --needed mingw-w64-x86_64-opencv mingw-w64-x86_64-openjpeg2
             python3 scripts/fetch_enh_deps.py --platform windows-x64 --ort-only
           fi
 

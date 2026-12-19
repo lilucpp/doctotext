@@ -48,6 +48,19 @@ if(NOT DEFINED OpenCV_DIR OR OpenCV_DIR STREQUAL "")
 endif()
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
 
+find_file(_ENH_OPENCV_CVCONFIG_H
+    NAMES opencv2/cvconfig.h
+    PATHS ${OpenCV_INCLUDE_DIRS}
+    NO_DEFAULT_PATH
+)
+if(_ENH_OPENCV_CVCONFIG_H)
+    file(READ "${_ENH_OPENCV_CVCONFIG_H}" _ENH_OPENCV_CVCONFIG_CONTENT)
+    string(REGEX MATCH "(^|\n)[ \t]*#define[ \t]+HAVE_OPENJPEG([ \t\r\n]|$)" _ENH_OPENCV_HAS_OPENJPEG "${_ENH_OPENCV_CVCONFIG_CONTENT}")
+    if(NOT _ENH_OPENCV_HAS_OPENJPEG)
+        message(FATAL_ERROR "OpenCV at '${OpenCV_DIR}' lacks OpenJPEG (HAVE_OPENJPEG in ${_ENH_OPENCV_CVCONFIG_H}). Refresh or rebuild OpenCV with -DBUILD_OPENJPEG=ON -DWITH_OPENJPEG=ON.")
+    endif()
+endif()
+
 # Work around prebuilt MinGW static OpenCV archives that embed builder-local MSYS2 paths
 # (e.g. D:/msys64/mingw64/lib/libz.dll.a) inside OpenCVModules.cmake INTERFACE_LINK_LIBRARIES.
 if(WIN32)

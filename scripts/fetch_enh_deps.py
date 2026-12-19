@@ -53,12 +53,30 @@ def extract_tar_zst(archive_path: str, dst_dir: str) -> None:
     raise RuntimeError("zstd (or 7z + tar) is required to extract .tar.zst archives")
 
 
+def _opencv_has_openjpeg(ocv_dir: str) -> bool:
+    for root, _dirs, files in os.walk(ocv_dir):
+        if "cvconfig.h" in files:
+            cfg_path = os.path.join(root, "cvconfig.h")
+            try:
+                with open(cfg_path, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        stripped = line.strip()
+                        if stripped.startswith("#define") and "HAVE_OPENJPEG" in stripped.split():
+                            return True
+            except OSError:
+                return False
+    return False
+
+
 def install_opencv(plat: str, repo: str, tag: str, enh_root: str) -> None:
     dst_dir = os.path.join(enh_root, "third_party", "opencv", plat)
     if os.path.exists(os.path.join(dst_dir, "lib", "cmake", "opencv4", "OpenCVConfig.cmake")) or \
        os.path.exists(os.path.join(dst_dir, "OpenCVConfig.cmake")):
-        print(f"[OpenCV] Already installed in {dst_dir}")
-        return
+        if _opencv_has_openjpeg(dst_dir):
+            print(f"[OpenCV] Already installed in {dst_dir}")
+            return
+        print(f"[OpenCV] Cached directory {dst_dir} lacks OpenJPEG (HAVE_OPENJPEG); re-fetching...")
+        shutil.rmtree(dst_dir, ignore_errors=True)
 
     archive_name = f"opencv-4.10.0-minimal-{plat}.tar.zst"
     urls = [
@@ -71,13 +89,17 @@ def install_opencv(plat: str, repo: str, tag: str, enh_root: str) -> None:
         for url in urls:
             try:
                 download_file(url, tmp_archive)
+                shutil.rmtree(dst_dir, ignore_errors=True)
                 extract_tar_zst(tmp_archive, dst_dir)
+                if not _opencv_has_openjpeg(dst_dir):
+                    shutil.rmtree(dst_dir, ignore_errors=True)
+                    raise RuntimeError("archive lacks OpenJPEG (HAVE_OPENJPEG)")
                 print(f"[OpenCV] Installed to {dst_dir}")
                 return
             except Exception as exc:
                 last_err = exc
                 print(f"[OpenCV] Mirror failed ({url}): {exc}", file=sys.stderr)
-        raise RuntimeError(f"Failed to download minimal static OpenCV for {plat}: {last_err}")
+        raise RuntimeError(f"Failed to download minimal static OpenCV with OpenJPEG for {plat}: {last_err}")
 
 
 def ensure_linux_soname_links(lib_dir: str) -> None:
