@@ -2686,6 +2686,237 @@ static int test_step14_pbrush_raw_ole10_native()
 	return 0;
 }
 
+static int test_step15_archive_parser_callback()
+{
+	// 15a. DOCX with word/embeddings/embed1.zip -> C++ setArchiveParserCallback receives exact zip bytes and appends returned text
+	std::string inner_zip = build_zip_from_entries({{"secret.txt", "INNER_TXT"}});
+	std::string docx_buf = build_zip_from_entries({
+		{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"},
+		{"word/document.xml", "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>DOCX_ARCHIVE_MAIN</w:t></w:r></w:p></w:body></w:document>"},
+		{"word/embeddings/embed1.zip", inner_zip}
+	});
+
+	struct CapturedArchive
+	{
+		int calls = 0;
+		std::string name;
+		std::string bytes;
+	} cap;
+
+	auto arch_cb = [](const std::string& name, const char* data, size_t sz, void* ud) -> std::string {
+		CapturedArchive* c = static_cast<CapturedArchive*>(ud);
+		++c->calls;
+		c->name = name;
+		c->bytes.assign(data, sz);
+		return "EXTRACTED_ARCHIVE_CB_OK";
+	};
+
+	// Without callback registered: embedded archive is skipped gracefully without crashing or leaking ZIP magic
+	{
+		doctotext::PlainTextExtractor ex_no_cb;
+		doctotext::FormattingStyle fmt;
+		fmt.parse_embedded_files = true;
+		ex_no_cb.setFormattingStyle(fmt);
+		std::string no_cb_out;
+		if (!ex_no_cb.processFile(docx_buf.data(), docx_buf.size(), no_cb_out) ||
+		    no_cb_out.find("DOCX_ARCHIVE_MAIN") == std::string::npos ||
+		    no_cb_out.find("INNER_TXT") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step15a null callback baseline failed: " << no_cb_out << "\n";
+			return 1;
+		}
+	}
+
+	// With C++ callback registered + parse_embedded_files=true
+	{
+		doctotext::PlainTextExtractor ex;
+		doctotext::FormattingStyle fmt;
+		fmt.parse_embedded_files = true;
+		ex.setFormattingStyle(fmt);
+		ex.setArchiveParserCallback(+arch_cb, &cap);
+		std::string out;
+		if (!ex.processFile(docx_buf.data(), docx_buf.size(), out) ||
+		    cap.calls != 1 ||
+		    cap.name != "word/embeddings/embed1.zip" ||
+		    cap.bytes != inner_zip ||
+		    out.find("DOCX_ARCHIVE_MAIN") == std::string::npos ||
+		    out.find("EXTRACTED_ARCHIVE_CB_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step15b C++ archive callback failed: calls=" << cap.calls
+			          << " name=" << cap.name << " out=" << out << "\n";
+			return 1;
+		}
+
+		// With parse_embedded_files=false: callback must NOT fire
+		cap = CapturedArchive{};
+		fmt.parse_embedded_files = false;
+		ex.setFormattingStyle(fmt);
+		std::string off_out;
+		if (!ex.processFile(docx_buf.data(), docx_buf.size(), off_out) ||
+		    cap.calls != 0 ||
+		    off_out.find("EXTRACTED_ARCHIVE_CB_OK") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step15c parse_embedded_files=false invoked archive callback: calls=" << cap.calls << "\n";
+			return 1;
+		}
+	}
+
+	// 15d. Reentrancy: archive callback constructs nested PlainTextExtractor with its own archive callback
+	{
+		std::string deep_zip = build_zip_from_entries({{"deep.txt", "DEEP"}});
+		std::string nested_docx = build_zip_from_entries({
+			{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"},
+			{"word/document.xml", "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>NESTED_DOCX_BODY</w:t></w:r></w:p></w:body></w:document>"},
+			{"word/embeddings/deep.zip", deep_zip}
+		});
+		struct ReentrantState
+		{
+			std::string nested_docx_buf;
+			int outer_calls = 0;
+			int inner_calls = 0;
+		} st{nested_docx, 0, 0};
+
+		auto outer_cb = [](const std::string& name, const char* data, size_t sz, void* ud) -> std::string {
+			(void)name;
+			(void)data;
+			(void)sz;
+			ReentrantState* s = static_cast<ReentrantState*>(ud);
+			++s->outer_calls;
+			auto inner_cb = [](const std::string& in_name, const char* in_data, size_t in_sz, void* in_ud) -> std::string {
+				(void)in_name;
+				(void)in_data;
+				(void)in_sz;
+				++(*static_cast<int*>(in_ud));
+				return "REENTRANT_INNER_OK";
+			};
+			doctotext::PlainTextExtractor sub;
+			doctotext::FormattingStyle sfmt;
+			sfmt.parse_embedded_files = true;
+			sub.setFormattingStyle(sfmt);
+			sub.setArchiveParserCallback(+inner_cb, &s->inner_calls);
+			std::string sub_out;
+			if (!sub.processFile(s->nested_docx_buf.data(), s->nested_docx_buf.size(), sub_out))
+				return "";
+			return sub_out + "\nREENTRANT_OUTER_OK";
+		};
+
+		doctotext::PlainTextExtractor ex;
+		doctotext::FormattingStyle fmt;
+		fmt.parse_embedded_files = true;
+		ex.setFormattingStyle(fmt);
+		ex.setArchiveParserCallback(+outer_cb, &st);
+		std::string out;
+		if (!ex.processFile(docx_buf.data(), docx_buf.size(), out) ||
+		    st.outer_calls != 1 ||
+		    st.inner_calls != 1 ||
+		    out.find("NESTED_DOCX_BODY") == std::string::npos ||
+		    out.find("REENTRANT_INNER_OK") == std::string::npos ||
+		    out.find("REENTRANT_OUTER_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step15d reentrant archive callback failed: outer=" << st.outer_calls
+			          << " inner=" << st.inner_calls << " out=" << out << "\n";
+			return 1;
+		}
+	}
+
+	// 15e. C API: doctotext_extractor_params_set_archive_parser_callback + TLS persistence check
+	{
+		CapturedArchive c_cap;
+		auto c_cb = [](const char* name, const char* data, size_t sz, void* ud) -> const char* {
+			CapturedArchive* c = static_cast<CapturedArchive*>(ud);
+			++c->calls;
+			c->name = name ? name : "";
+			c->bytes.assign(data, sz);
+			static std::string c_res = "C_API_ARCHIVE_CB_OK";
+			return c_res.c_str();
+		};
+		DocToTextExtractorParams* params = doctotext_create_extractor_params();
+		doctotext_extractor_params_set_parse_embedded_files(params, 1);
+		doctotext_extractor_params_set_archive_parser_callback(params, +c_cb, &c_cap);
+		doctotext_status status = DOCTOTEXT_STATUS_OK;
+		DocToTextException* exc = nullptr;
+		DocToTextExtractedData* data =
+			doctotext_process_file_from_buffer_ex(docx_buf.data(), docx_buf.size(), params, &status, &exc);
+		const char* txt = data ? doctotext_extracted_data_get_text(data) : nullptr;
+		std::string c_out = txt ? txt : "";
+		if (exc) doctotext_free_exception(exc);
+		if (data) doctotext_free_extracted_data(data);
+		doctotext_free_extractor_params(params);
+		if (status != DOCTOTEXT_STATUS_OK ||
+		    c_cap.calls != 1 ||
+		    c_cap.name != "word/embeddings/embed1.zip" ||
+		    c_cap.bytes != inner_zip ||
+		    c_out.find("DOCX_ARCHIVE_MAIN") == std::string::npos ||
+		    c_out.find("C_API_ARCHIVE_CB_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step15e C API archive callback failed: status=" << status
+			          << " calls=" << c_cap.calls << " out=" << c_out << "\n";
+			return 1;
+		}
+	}
+
+	// 15f. Archive-boundary count isolation: same callback processing > 20 sibling sub-docs inside one archive must not starve item #22
+	{
+		std::string leaf_txt = "LEAF_EMBED_OK";
+		std::string sub_docx = build_zip_from_entries({
+			{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"},
+			{"word/document.xml", "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>SUB_DOC_ITEM</w:t></w:r></w:p></w:body></w:document>"},
+			{"word/embeddings/leaf.txt", leaf_txt}
+		});
+		struct SameCbState
+		{
+			std::string sub_docx_buf;
+			int leaf_hits = 0;
+		} st{sub_docx, 0};
+
+		struct SharedCb
+		{
+			static std::string run(const std::string& name, const char* data, size_t sz, void* ud)
+			{
+				(void)name;
+				(void)data;
+				(void)sz;
+				SameCbState* s = static_cast<SameCbState*>(ud);
+				std::string combined;
+				for (int i = 0; i < 22; ++i)
+				{
+					doctotext::PlainTextExtractor sub;
+					doctotext::FormattingStyle fmt;
+					fmt.parse_embedded_files = true;
+					sub.setFormattingStyle(fmt);
+					// Deliberately identical callback & user_data as outer extractor
+					sub.setArchiveParserCallback(&SharedCb::run, s);
+					std::string out;
+					if (sub.processFile(s->sub_docx_buf.data(), s->sub_docx_buf.size(), out) &&
+					    out.find("LEAF_EMBED_OK") != std::string::npos)
+					{
+						++s->leaf_hits;
+					}
+					if (i == 21)
+						combined = out;
+				}
+				return combined;
+			}
+		};
+
+		doctotext::PlainTextExtractor ex;
+		doctotext::FormattingStyle fmt;
+		fmt.parse_embedded_files = true;
+		ex.setFormattingStyle(fmt);
+		ex.setArchiveParserCallback(&SharedCb::run, &st);
+		std::string out;
+		if (!ex.processFile(docx_buf.data(), docx_buf.size(), out) || st.leaf_hits != 22 ||
+		    out.find("LEAF_EMBED_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step15f archive sibling count isolation failed: leaf_hits=" << st.leaf_hits << "\n";
+			return 1;
+		}
+	}
+
+	std::cout << "PASS: Step 15 archive parser callback (C++ / C API / reentrant / switch / sibling isolation)\n";
+	return 0;
+}
+
 int main()
 {
 	if (test_step1_unified_switch_pdf() != 0)
@@ -2713,6 +2944,8 @@ int main()
 	if (test_step12_rtf_objdata_charts_numbers() != 0)
 		return 1;
 	if (test_step14_pbrush_raw_ole10_native() != 0)
+		return 1;
+	if (test_step15_archive_parser_callback() != 0)
 		return 1;
 	std::cout << "office_embedded_test PASSED.\n";
 	return 0;

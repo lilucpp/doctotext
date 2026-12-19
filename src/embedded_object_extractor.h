@@ -31,6 +31,9 @@ namespace doctotext
 		std::ostream* log_stream;
 		ImageParserCallback image_callback;
 		void* image_user_data;
+		ArchiveParserCallback archive_callback;
+		void* archive_user_data;
+		bool is_archive_boundary;
 		bool has_password;
 		std::string password;
 		PasswordCallback password_callback;
@@ -48,6 +51,9 @@ namespace doctotext
 			  log_stream(NULL),
 			  image_callback(NULL),
 			  image_user_data(NULL),
+			  archive_callback(NULL),
+			  archive_user_data(NULL),
+			  is_archive_boundary(false),
 			  has_password(false),
 			  password_callback(NULL),
 			  password_user_data(NULL)
@@ -66,7 +72,7 @@ namespace doctotext
 				EmbeddedExtractionContext* m_active;
 				bool m_installed;
 			public:
-				explicit ScopedContext(EmbeddedExtractionContext& root_ctx);
+				explicit ScopedContext(EmbeddedExtractionContext& root_ctx, bool force_install = false);
 				~ScopedContext();
 				EmbeddedExtractionContext& context() { return *m_active; }
 		};

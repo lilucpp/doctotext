@@ -213,6 +213,17 @@ typedef const char* (DOCTOTEXT_CALL *doctotext_image_parser_callback)(const char
  */
 void DOCTOTEXT_CALL doctotext_extractor_params_set_image_parser_callback(DocToTextExtractorParams* extractor_params, doctotext_image_parser_callback callback, void* user_data);
 
+typedef const char* (DOCTOTEXT_CALL *doctotext_archive_parser_callback)(const char* archive_name, const char* archive_buffer, size_t archive_size, void* user_data);
+
+/**
+ * @brief Sets archive parser callback for unpacking embedded archives inside documents (when parse_embedded_files is enabled).
+ * Returned pointer must remain valid until doctotext copies it upon callback return.
+ * @param extractor_params - object which holds parameters for data extractor
+ * @param callback - function pointer to doctotext_archive_parser_callback
+ * @param user_data - user pointer passed to callback
+ */
+void DOCTOTEXT_CALL doctotext_extractor_params_set_archive_parser_callback(DocToTextExtractorParams* extractor_params, doctotext_archive_parser_callback callback, void* user_data);
+
 /**
  * @brief Enables or disables parsing embedded files/objects inside documents (PDF, Office, ODF).
  * Enabled (non-zero) by default.

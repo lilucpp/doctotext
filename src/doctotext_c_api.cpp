@@ -47,6 +47,26 @@
 
 using namespace doctotext;
 
+template <typename CCallbackT>
+struct CStringCallbackWrapperData {
+	CCallbackT c_callback;
+	void* c_user_data;
+	CStringCallbackWrapperData() : c_callback(NULL), c_user_data(NULL) {}
+};
+
+template <typename CCallbackT>
+static std::string c_string_callback_bridge(const std::string& item_name, const char* buffer, size_t size, void* user_data)
+{
+	CStringCallbackWrapperData<CCallbackT>* data = static_cast<CStringCallbackWrapperData<CCallbackT>*>(user_data);
+	if (data && data->c_callback)
+	{
+		const char* res = data->c_callback(item_name.c_str(), buffer, size, data->c_user_data);
+		if (res != NULL)
+			return std::string(res);
+	}
+	return "";
+}
+
 extern "C"
 {
 
@@ -192,23 +212,6 @@ void DOCTOTEXT_CALL doctotext_formatting_style_set_compact_whitespace(DocToTextF
 		formatting_style->m_formatting_style.compact_whitespace = (compact != 0);
 }
 
-struct CImageCallbackWrapperData {
-	doctotext_image_parser_callback c_callback;
-	void* c_user_data;
-};
-
-static std::string c_image_callback_bridge(const std::string& image_name, const char* image_buffer, size_t image_size, void* user_data)
-{
-	CImageCallbackWrapperData* data = static_cast<CImageCallbackWrapperData*>(user_data);
-	if (data && data->c_callback)
-	{
-		const char* res = data->c_callback(image_name.c_str(), image_buffer, image_size, data->c_user_data);
-		if (res != NULL)
-			return std::string(res);
-	}
-	return "";
-}
-
 struct CPasswordCallbackWrapperData {
 	doctotext_password_callback c_callback;
 	void* c_user_data;
@@ -232,7 +235,10 @@ struct DocToTextExtractorParams
 	FormattingStyle m_formatting_style;
 	doctotext_image_parser_callback m_image_callback;
 	void* m_image_user_data;
-	CImageCallbackWrapperData m_wrapper_data;
+	CStringCallbackWrapperData<doctotext_image_parser_callback> m_wrapper_data;
+	doctotext_archive_parser_callback m_archive_callback;
+	void* m_archive_user_data;
+	CStringCallbackWrapperData<doctotext_archive_parser_callback> m_archive_wrapper_data;
 	int m_parse_embedded_files;
 	bool m_parse_embedded_override;
 	int m_parse_document_images;
@@ -251,6 +257,8 @@ struct DocToTextExtractorParams
 		m_manage_xml_parser = 1;
 		m_image_callback = NULL;
 		m_image_user_data = NULL;
+		m_archive_callback = NULL;
+		m_archive_user_data = NULL;
 		m_parse_embedded_files = 1;
 		m_parse_embedded_override = false;
 		m_parse_document_images = 0;
@@ -332,6 +340,14 @@ void DOCTOTEXT_CALL doctotext_extractor_params_set_image_parser_callback(DocToTe
 {
 	extractor_params->m_image_callback = callback;
 	extractor_params->m_image_user_data = user_data;
+}
+
+void DOCTOTEXT_CALL doctotext_extractor_params_set_archive_parser_callback(DocToTextExtractorParams* extractor_params, doctotext_archive_parser_callback callback, void* user_data)
+{
+	if (!extractor_params)
+		return;
+	extractor_params->m_archive_callback = callback;
+	extractor_params->m_archive_user_data = user_data;
 }
 
 void DOCTOTEXT_CALL doctotext_extractor_params_set_parse_embedded_files(DocToTextExtractorParams* extractor_params, int enable)
@@ -815,7 +831,13 @@ static void init_extractor(PlainTextExtractor& extractor, DocToTextExtractorPara
 	{
 		extractor_params->m_wrapper_data.c_callback = extractor_params->m_image_callback;
 		extractor_params->m_wrapper_data.c_user_data = extractor_params->m_image_user_data;
-		extractor.setImageParserCallback(&c_image_callback_bridge, &extractor_params->m_wrapper_data);
+		extractor.setImageParserCallback(&c_string_callback_bridge<doctotext_image_parser_callback>, &extractor_params->m_wrapper_data);
+	}
+	if (extractor_params->m_archive_callback)
+	{
+		extractor_params->m_archive_wrapper_data.c_callback = extractor_params->m_archive_callback;
+		extractor_params->m_archive_wrapper_data.c_user_data = extractor_params->m_archive_user_data;
+		extractor.setArchiveParserCallback(&c_string_callback_bridge<doctotext_archive_parser_callback>, &extractor_params->m_archive_wrapper_data);
 	}
 	if (extractor_params->m_password_callback)
 	{

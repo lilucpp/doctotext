@@ -37,6 +37,19 @@ namespace doctotext
 	                                        void* user_data);
 
 	/**
+		Archive parser callback function pointer for embedded archives inside documents (e.g. ZIP/RAR/7Z/BZ2).
+		\param archive_name name or path hint of the embedded archive (e.g. "attachment.bz2")
+		\param archive_buffer pointer to raw archive bytes in memory
+		\param archive_size size in bytes of archive_buffer
+		\param user_data user-provided pointer passed in setArchiveParserCallback
+		\return Extracted plain text from the archive contents to be inserted into document text
+	**/
+	typedef std::string (*ArchiveParserCallback)(const std::string& archive_name,
+	                                            const char* archive_buffer,
+	                                            size_t archive_size,
+	                                            void* user_data);
+
+	/**
 		Extracts plain text from documents. In addition it can be used to extract metadata and comments (annotations).
 		Example of usage (extracting plain text):
 		\code
@@ -141,6 +154,13 @@ namespace doctotext
 				\param user_data optional context pointer passed to callback
 			**/
 			void setImageParserCallback(ImageParserCallback callback, void* user_data = NULL);
+
+			/**
+				Sets external archive parser callback for unpacking embedded archive files inside documents.
+				\param callback function pointer to ArchiveParserCallback
+				\param user_data optional context pointer passed to callback
+			**/
+			void setArchiveParserCallback(ArchiveParserCallback callback, void* user_data = NULL);
 
 			/**
 				Enables or disables extracting and parsing embedded files/objects across supported document formats.

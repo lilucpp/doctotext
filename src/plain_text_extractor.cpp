@@ -89,6 +89,8 @@ struct PlainTextExtractor::Implementation
 	std::vector<Attachment> m_attachments;
 	ImageParserCallback m_image_callback;
 	void* m_image_user_data;
+	ArchiveParserCallback m_archive_callback;
+	void* m_archive_user_data;
 	bool m_is_encrypted;
 	bool m_has_password;
 	std::string m_password;
@@ -107,6 +109,8 @@ struct PlainTextExtractor::Implementation
 		ctx.log_stream = m_log_stream;
 		ctx.image_callback = m_image_callback;
 		ctx.image_user_data = m_image_user_data;
+		ctx.archive_callback = m_archive_callback;
+		ctx.archive_user_data = m_archive_user_data;
 		ctx.has_password = m_has_password;
 		ctx.password = m_password;
 		ctx.password_callback = m_password_callback;
@@ -201,9 +205,26 @@ struct PlainTextExtractor::Implementation
 		m_attachments.clear();
 
 		// Only run top-level dictionary retries outside embedded extraction so nested callers do not multiply attempts.
-		const bool is_top_level = (EmbeddedExtractionContext::current() == NULL);
+		EmbeddedExtractionContext* prev_ctx = EmbeddedExtractionContext::current();
+		const bool is_top_level = (prev_ctx == NULL);
 		EmbeddedExtractionContext outer_ctx = buildEmbeddedContext();
-		EmbeddedExtractionContext::ScopedContext outer_tls_scope(outer_ctx);
+		bool override_tls = false;
+		if (prev_ctx != NULL)
+		{
+			override_tls =
+				(prev_ctx->is_archive_boundary ||
+				 outer_ctx.archive_callback != prev_ctx->archive_callback ||
+				 outer_ctx.archive_user_data != prev_ctx->archive_user_data ||
+				 outer_ctx.image_callback != prev_ctx->image_callback ||
+				 outer_ctx.image_user_data != prev_ctx->image_user_data ||
+				 outer_ctx.password_callback != prev_ctx->password_callback ||
+				 outer_ctx.password_user_data != prev_ctx->password_user_data ||
+				 outer_ctx.formatting.parse_embedded_files != prev_ctx->formatting.parse_embedded_files ||
+				 outer_ctx.formatting.parse_document_images != prev_ctx->formatting.parse_document_images);
+			if (override_tls)
+				outer_ctx.depth = prev_ctx->depth;
+		}
+		EmbeddedExtractionContext::ScopedContext outer_tls_scope(outer_ctx, override_tls);
 
 		bool error = run_once(text);
 		if (error && m_is_encrypted && is_top_level && !m_has_password && m_password_callback != NULL)
@@ -1156,6 +1177,8 @@ PlainTextExtractor::PlainTextExtractor(ParserType parser_type)
 	impl->m_manage_xml_parser = true;
 	impl->m_image_callback = NULL;
 	impl->m_image_user_data = NULL;
+	impl->m_archive_callback = NULL;
+	impl->m_archive_user_data = NULL;
 	impl->m_is_encrypted = false;
 	impl->m_has_password = false;
 	impl->m_password_callback = NULL;
@@ -1173,6 +1196,12 @@ void PlainTextExtractor::setImageParserCallback(ImageParserCallback callback, vo
 {
 	impl->m_image_callback = callback;
 	impl->m_image_user_data = user_data;
+}
+
+void PlainTextExtractor::setArchiveParserCallback(ArchiveParserCallback callback, void* user_data)
+{
+	impl->m_archive_callback = callback;
+	impl->m_archive_user_data = user_data;
 }
 
 void PlainTextExtractor::setParseEmbeddedFiles(bool parse_embedded)

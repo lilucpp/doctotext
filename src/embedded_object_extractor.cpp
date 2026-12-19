@@ -172,10 +172,10 @@ EmbeddedExtractionContext* EmbeddedExtractionContext::current()
 	return tlsContextSlot();
 }
 
-EmbeddedExtractionContext::ScopedContext::ScopedContext(EmbeddedExtractionContext& root_ctx)
+EmbeddedExtractionContext::ScopedContext::ScopedContext(EmbeddedExtractionContext& root_ctx, bool force_install)
 	: m_prev(tlsContextSlot()), m_active(NULL), m_installed(false)
 {
-	if (m_prev != NULL)
+	if (m_prev != NULL && !force_install)
 	{
 		m_active = m_prev;
 	}
@@ -422,6 +422,8 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 			nested_extractor.setLogStream(*ctx.log_stream);
 		if (ctx.image_callback && ctx.formatting.parse_document_images)
 			nested_extractor.setImageParserCallback(ctx.image_callback, ctx.image_user_data);
+		if (ctx.archive_callback)
+			nested_extractor.setArchiveParserCallback(ctx.archive_callback, ctx.archive_user_data);
 		if (ctx.password_callback)
 			nested_extractor.setPasswordCallback(ctx.password_callback, ctx.password_user_data);
 
@@ -433,7 +435,7 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 		bool sniffed = nested_extractor.parserTypeByFileContent(
 			reinterpret_cast<const char*>(data), size, content_type);
 
-		// Skip archives (.zip / .7z / .rar) when not disguised as Office OOXML/ODF
+		// Dispatch embedded archives (.zip / .7z / .rar / .bz2 / etc.) to external callback when registered
 		if (ext_type == PlainTextExtractor::PARSER_ARCHIVE ||
 		    (sniffed && content_type == PlainTextExtractor::PARSER_ARCHIVE &&
 		     ext_type != PlainTextExtractor::PARSER_ODF_OOXML &&
@@ -443,9 +445,25 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 		     ext_type != PlainTextExtractor::PARSER_UOF &&
 		     ext_type != PlainTextExtractor::PARSER_XPS))
 		{
-			if (ctx.verbose_logging && ctx.log_stream)
-				*ctx.log_stream << "Skipping archive embedded object (" << hint_name << ").\n";
-			return false;
+			if (!ctx.archive_callback)
+			{
+				if (ctx.verbose_logging && ctx.log_stream)
+					*ctx.log_stream << "Skipping archive embedded object (" << hint_name << ").\n";
+				return false;
+			}
+			++ctx.extracted_count;
+			EmbeddedExtractionContext archive_sub_ctx = ctx;
+			archive_sub_ctx.depth = tls_scope.context().depth;
+			archive_sub_ctx.extracted_count = 0;
+			archive_sub_ctx.is_archive_boundary = true;
+			EmbeddedExtractionContext::ScopedContext archive_tls_scope(archive_sub_ctx, true);
+			std::string arch_text = ctx.archive_callback(
+				hint_name.empty() ? "embedded_archive" : hint_name,
+				reinterpret_cast<const char*>(data),
+				size,
+				ctx.archive_user_data);
+			appendExtractedBlock(out_text, arch_text);
+			return !arch_text.empty();
 		}
 
 		// Handle standalone embedded image via callback
