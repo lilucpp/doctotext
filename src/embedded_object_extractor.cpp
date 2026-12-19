@@ -357,7 +357,8 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 		     ext_type != PlainTextExtractor::PARSER_XLSB &&
 		     ext_type != PlainTextExtractor::PARSER_IWORK &&
 		     ext_type != PlainTextExtractor::PARSER_OFD &&
-		     ext_type != PlainTextExtractor::PARSER_UOF))
+		     ext_type != PlainTextExtractor::PARSER_UOF &&
+		     ext_type != PlainTextExtractor::PARSER_XPS))
 		{
 			if (ctx.verbose_logging && ctx.log_stream)
 				*ctx.log_stream << "Skipping archive embedded object (" << hint_name << ").\n";

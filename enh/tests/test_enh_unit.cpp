@@ -582,6 +582,102 @@ void TestRealPPOCRv6AndCApiIntegration() {
         }
     }
 
+    // 3c. Scanned XPS (.xps/.oxps) end-to-end ImageBrush OCR via C API
+    {
+        doctotext_parser_type xps_ext = DOCTOTEXT_PARSER_AUTO;
+        EXPECT_EQ(doctotext_parser_type_by_file_extension("scan.xps", &xps_ext), 1);
+        EXPECT_EQ(xps_ext, DOCTOTEXT_PARSER_XPS);
+        EXPECT_EQ(doctotext_parser_type_by_file_extension("scan.oxps", &xps_ext), 1);
+        EXPECT_EQ(xps_ext, DOCTOTEXT_PARSER_XPS);
+
+        cv::Mat canvas(160, 560, CV_8UC3, cv::Scalar(255, 255, 255));
+        cv::putText(canvas, "XPS SCAN OCR 2026", cv::Point(24, 98),
+                    cv::FONT_HERSHEY_SIMPLEX, 1.35, cv::Scalar(0, 0, 0), 3, cv::LINE_AA);
+        std::vector<uint8_t> png_bytes;
+        EXPECT_TRUE(cv::imencode(".png", canvas, png_bytes));
+
+        auto build_stored_zip = [](const std::vector<std::pair<std::string, std::string>>& entries) {
+            auto put16 = [](std::string& s, uint16_t v) {
+                s.push_back(static_cast<char>(v & 0xFF));
+                s.push_back(static_cast<char>((v >> 8) & 0xFF));
+            };
+            auto put32 = [](std::string& s, uint32_t v) {
+                s.push_back(static_cast<char>(v & 0xFF));
+                s.push_back(static_cast<char>((v >> 8) & 0xFF));
+                s.push_back(static_cast<char>((v >> 16) & 0xFF));
+                s.push_back(static_cast<char>((v >> 24) & 0xFF));
+            };
+            auto crc32_simple = [](const unsigned char* data, size_t len) -> uint32_t {
+                uint32_t crc = 0xFFFFFFFFu;
+                for (size_t i = 0; i < len; ++i) {
+                    crc ^= data[i];
+                    for (int b = 0; b < 8; ++b) {
+                        crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+                    }
+                }
+                return crc ^ 0xFFFFFFFFu;
+            };
+            std::string out, cd;
+            for (const auto& kv : entries) {
+                const uint32_t off = static_cast<uint32_t>(out.size());
+                const uint32_t sz = static_cast<uint32_t>(kv.second.size());
+                const uint32_t crc = crc32_simple(reinterpret_cast<const unsigned char*>(kv.second.data()), kv.second.size());
+                put32(out, 0x04034B50u); put16(out, 20); put16(out, 0); put16(out, 0);
+                put16(out, 0); put16(out, 0); put32(out, crc); put32(out, sz); put32(out, sz);
+                put16(out, static_cast<uint16_t>(kv.first.size())); put16(out, 0);
+                out += kv.first; out += kv.second;
+
+                put32(cd, 0x02014B50u); put16(cd, 20); put16(cd, 20); put16(cd, 0); put16(cd, 0);
+                put16(cd, 0); put16(cd, 0); put32(cd, crc); put32(cd, sz); put32(cd, sz);
+                put16(cd, static_cast<uint16_t>(kv.first.size())); put16(cd, 0); put16(cd, 0);
+                put16(cd, 0); put16(cd, 0); put32(cd, 0); put32(cd, off);
+                cd += kv.first;
+            }
+            const uint32_t cd_off = static_cast<uint32_t>(out.size());
+            out += cd;
+            put32(out, 0x06054B50u); put16(out, 0); put16(out, 0);
+            put16(out, static_cast<uint16_t>(entries.size()));
+            put16(out, static_cast<uint16_t>(entries.size()));
+            put32(out, static_cast<uint32_t>(cd.size())); put32(out, cd_off); put16(out, 0);
+            return out;
+        };
+
+        std::vector<std::pair<std::string, std::string>> xps_entries;
+        xps_entries.emplace_back("[Content_Types].xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+            "<Default Extension=\"fdseq\" ContentType=\"application/vnd.ms-package.xps-fixeddocumentsequence+xml\"/>"
+            "<Default Extension=\"fdoc\" ContentType=\"application/vnd.ms-package.xps-fixeddocument+xml\"/>"
+            "<Default Extension=\"fpage\" ContentType=\"application/vnd.ms-package.xps-fixedpage+xml\"/>"
+            "<Default Extension=\"png\" ContentType=\"image/png\"/></Types>");
+        xps_entries.emplace_back("FixedDocSeq.fdseq",
+            "<FixedDocumentSequence xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+            "<DocumentReference Source=\"/Documents/1/FixedDoc.fdoc\"/></FixedDocumentSequence>");
+        xps_entries.emplace_back("Documents/1/FixedDoc.fdoc",
+            "<FixedDocument xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+            "<PageContent Source=\"Pages/1.fpage\"/></FixedDocument>");
+        xps_entries.emplace_back("Documents/1/Pages/1.fpage",
+            "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"560\" Height=\"160\">"
+            "<Path Data=\"M 0,0 L 560,0 L 560,160 L 0,160 Z\"><Path.Fill>"
+            "<ImageBrush ImageSource=\"/Resources/scan.png\"/></Path.Fill></Path></FixedPage>");
+        xps_entries.emplace_back("Resources/scan.png",
+            std::string(reinterpret_cast<const char*>(png_bytes.data()), png_bytes.size()));
+        const std::string xps_zip = build_stored_zip(xps_entries);
+
+        auto* xparams = doctotext_create_extractor_params();
+        doctotext_extractor_params_set_image_parser_callback(xparams, cb, &ctx);
+        doctotext_extractor_params_set_parse_document_images(xparams, 1);
+        auto* xdata = doctotext_process_file_from_buffer(xps_zip.data(), xps_zip.size(), xparams, nullptr);
+        EXPECT_TRUE(xdata != nullptr);
+        if (xdata) {
+            const char* raw_txt = doctotext_extracted_data_get_text(xdata);
+            const std::string xtxt = raw_txt ? raw_txt : "";
+            EXPECT_TRUE(xtxt.find("XPS SCAN OCR") != std::string::npos);
+            doctotext_free_extracted_data(xdata);
+        }
+        doctotext_free_extractor_params(xparams);
+    }
+
     // 4. Embedded DOCX: with doc images enabled vs disabled
     std::string docx_with_img;
     std::string docx_no_img;

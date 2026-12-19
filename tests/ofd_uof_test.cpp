@@ -441,6 +441,108 @@ static std::string build_simple_ofd(const char* password_or_null)
 	return build_zip_from_entries(e, password_or_null);
 }
 
+static std::string to_utf16le_bom(const std::string& ascii_utf8)
+{
+	std::string out;
+	out.push_back(static_cast<char>(0xFF));
+	out.push_back(static_cast<char>(0xFE));
+	for (size_t i = 0; i < ascii_utf8.size(); ++i)
+	{
+		out.push_back(ascii_utf8[i]);
+		out.push_back('\0');
+	}
+	return out;
+}
+
+static std::string build_rich_xps(const char* password_or_null = NULL)
+{
+	std::vector<std::pair<std::string, std::string> > e;
+	e.push_back(std::make_pair("[Content_Types].xml",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+		"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+		"<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+		"<Default Extension=\"fdseq\" ContentType=\"application/vnd.ms-package.xps-fixeddocumentsequence+xml\"/>"
+		"<Default Extension=\"fdoc\" ContentType=\"application/vnd.ms-package.xps-fixeddocument+xml\"/>"
+		"<Default Extension=\"fpage\" ContentType=\"application/vnd.ms-package.xps-fixedpage+xml\"/>"
+		"<Default Extension=\"png\" ContentType=\"image/png\"/>"
+		"</Types>"));
+	e.push_back(std::make_pair("_rels/.rels",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+		"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+		"<Relationship Id=\"r1\" Type=\"http://schemas.microsoft.com/xps/2005/06/fixedrepresentation\" Target=\"/FixedDocSeq.fdseq\"/>"
+		"<Relationship Id=\"r2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"/docProps/core.xml\"/>"
+		"<Relationship Id=\"r3\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail\" Target=\"/docProps/thumbnail.png\"/>"
+		"</Relationships>"));
+	e.push_back(std::make_pair("docProps/core.xml",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+		"<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
+		"xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\">"
+		"<dc:title>XpsTitle</dc:title><dc:creator>XpsAuthor</dc:creator>"
+		"<dcterms:created>2025-05-06T08:09:10Z</dcterms:created>"
+		"</cp:coreProperties>"));
+	e.push_back(std::make_pair("docProps/thumbnail.png", std::string("\x89PNG\r\n\x1a\nTHUMB", 13)));
+	e.push_back(std::make_pair("Resources/scan page.png", std::string("\x89PNG\r\n\x1a\nXPSIMG", 14)));
+	e.push_back(std::make_pair("FixedDocSeq.fdseq", to_utf16le_bom(
+		"<FixedDocumentSequence xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+		"<DocumentReference Source=\"/Documents/1/FixedDoc.fdoc\"/>"
+		"<DocumentReference Source=\"/Documents/2/FixedDoc.fdoc\"/>"
+		"</FixedDocumentSequence>")));
+	e.push_back(std::make_pair("Documents/1/FixedDoc.fdoc", to_utf16le_bom(
+		"<FixedDocument xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+		"<PageContent Source=\"Pages/1.fpage\"/>"
+		"</FixedDocument>")));
+	e.push_back(std::make_pair("Documents/2/FixedDoc.fdoc", to_utf16le_bom(
+		"<FixedDocument xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+		"<PageContent Source=\"Pages/1.fpage\"/>"
+		"</FixedDocument>")));
+	e.push_back(std::make_pair("Documents/1/Pages/1.fpage", to_utf16le_bom(
+		"<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" "
+		"xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" "
+		"xmlns:x3d=\"http://schemas.openxps.org/oxps/v1.0/x3d\" Width=\"816\" Height=\"1056\">"
+		"  <Glyphs OriginX=\"40\" OriginY=\"300\" FontRenderingEmSize=\"12\" UnicodeString=\"XPS_BOTTOM\"/>"
+		"  <Canvas RenderTransform=\"1,0,0,1,0,80\">"
+		"    <Glyphs OriginX=\"220\" OriginY=\"40\" FontRenderingEmSize=\"12\" UnicodeString=\"XPS_RIGHT\"/>"
+		"    <Glyphs OriginX=\"40\" OriginY=\"40\" FontRenderingEmSize=\"12\" UnicodeString=\"XPS_LEFT\"/>"
+		"  </Canvas>"
+		"  <Canvas><Canvas.RenderTransform><MatrixTransform Matrix=\"1,0,0,1,0,10\"/></Canvas.RenderTransform>"
+		"    <Glyphs OriginX=\"40\" OriginY=\"30\" FontRenderingEmSize=\"14\" FixedPage.NavigateUri=\"https://example.org/xps-link\" UnicodeString=\"{}{XPS_FIRST_ROW}\"/>"
+		"  </Canvas>"
+		"  <mc:AlternateContent>"
+		"    <mc:Choice Requires=\"x3d\"><Glyphs OriginX=\"40\" OriginY=\"250\" UnicodeString=\"UNSUPPORTED_X3D_SKIP\"/></mc:Choice>"
+		"    <mc:Fallback><Glyphs OriginX=\"40\" OriginY=\"250\" UnicodeString=\"MCE_FALLBACK_OK\"/></mc:Fallback>"
+		"  </mc:AlternateContent>"
+		"  <Path Data=\"M 0,0 L 100,0 L 100,100 L 0,100 Z\"><Path.Fill>"
+		"    <ImageBrush ImageSource=\"{ColorConvertedBitmap /Resources/scan%20page.png /Resources/srgb.icc}\"/>"
+		"  </Path.Fill></Path>"
+		"</FixedPage>")));
+	e.push_back(std::make_pair("Documents/2/Pages/1.fpage", to_utf16le_bom(
+		"<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"816\" Height=\"1056\">"
+		"  <Glyphs OriginX=\"40\" OriginY=\"40\" FontRenderingEmSize=\"12\" UnicodeString=\"XPS_DOC2_PAGE\"/>"
+		"</FixedPage>")));
+	return build_zip_from_entries(e, password_or_null);
+}
+
+static std::string build_openxps_doc()
+{
+	std::vector<std::pair<std::string, std::string> > e;
+	e.push_back(std::make_pair("FixedDocumentSequence.fdseq",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+		"<FixedDocumentSequence xmlns=\"http://schemas.openxps.org/oxps/v1.0\">"
+		"<DocumentReference Source=\"/Documents/1/FixedDocument.fdoc\"/>"
+		"</FixedDocumentSequence>"));
+	e.push_back(std::make_pair("Documents/1/FixedDocument.fdoc",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+		"<FixedDocument xmlns=\"http://schemas.openxps.org/oxps/v1.0\">"
+		"<PageContent Source=\"Pages/1.fpage\"/>"
+		"</FixedDocument>"));
+	e.push_back(std::make_pair("Documents/1/Pages/1.fpage",
+		"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+		"<FixedPage xmlns=\"http://schemas.openxps.org/oxps/v1.0\" Width=\"793\" Height=\"1122\">"
+		"<Glyphs OriginX=\"50\" OriginY=\"100\" FontRenderingEmSize=\"14\" UnicodeString=\"OXPS_TEXT_OK\"/>"
+		"</FixedPage>"));
+	return build_zip_from_entries(e);
+}
+
 int main()
 {
 	int ok = 1;
@@ -1119,6 +1221,197 @@ int main()
 	std::remove(p_uof3_zip_enc.c_str());
 	std::remove(p_uof3_yozo_corrupt.c_str());
 	std::remove(p_uof3_yozo_utf8.c_str());
+
+	// 8. XPS (UTF-16LE + RenderTransform + {} escape + NavigateUri + core.xml + ImageBrush OCR) & OpenXPS
+	{
+		const std::string xps_buf = build_rich_xps();
+		const std::string xps_enc_buf = build_rich_xps("xpssecret");
+		const std::string oxps_buf = build_openxps_doc();
+		const std::string p_xps = "/tmp/test_rich_xps.bin";
+		const std::string p_xps_enc = "/tmp/test_enc_xps.xps";
+		const std::string p_oxps = "/tmp/test_openxps.bin";
+		ok &= assert_true(write_temp_file(p_xps, xps_buf), "write temp xps");
+		ok &= assert_true(write_temp_file(p_xps_enc, xps_enc_buf), "write temp xps_enc");
+		ok &= assert_true(write_temp_file(p_oxps, oxps_buf), "write temp oxps");
+
+		doctotext_parser_type xpt = DOCTOTEXT_PARSER_AUTO;
+		int xenc = 0;
+		ok &= assert_true(doctotext_parser_type_by_file_extension("doc.xps", &xpt) == 1 && xpt == DOCTOTEXT_PARSER_XPS, "ext .xps");
+		ok &= assert_true(doctotext_parser_type_by_file_extension("doc.oxps", &xpt) == 1 && xpt == DOCTOTEXT_PARSER_XPS, "ext .oxps");
+		ok &= assert_true(std::strcmp(doctotext_parser_type_name(DOCTOTEXT_PARSER_XPS), "XPS") == 0, "XPS parser name");
+		ok &= assert_true(doctotext_probe_file(p_xps.c_str(), &xpt, &xenc) == 1 && xpt == DOCTOTEXT_PARSER_XPS && xenc == 0, "probe XPS renamed .bin");
+		ok &= assert_true(doctotext_probe_file(p_oxps.c_str(), &xpt, &xenc) == 1 && xpt == DOCTOTEXT_PARSER_XPS && xenc == 0, "probe OpenXPS renamed .bin");
+		ok &= assert_true(doctotext_probe_file(p_xps_enc.c_str(), &xpt, &xenc) == 1 && xpt == DOCTOTEXT_PARSER_XPS && xenc == 1, "probe encrypted XPS");
+		ok &= assert_true(doctotext_parser_type_by_file_content_from_buffer(xps_buf.data(), xps_buf.size(), &xpt) == 1 && xpt == DOCTOTEXT_PARSER_XPS, "buffer sniff XPS");
+		ok &= assert_true(doctotext_parser_type_by_file_content_from_buffer(oxps_buf.data(), oxps_buf.size(), &xpt) == 1 && xpt == DOCTOTEXT_PARSER_XPS, "buffer sniff OpenXPS");
+
+		int xps_img_calls = 0;
+		DocToTextExtractorParams* params = doctotext_create_extractor_params();
+		doctotext_extractor_params_set_parse_document_images(params, 1);
+		doctotext_extractor_params_set_image_parser_callback(params, &test_image_cb, &xps_img_calls);
+		DocToTextException* exc = NULL;
+		doctotext_status st = DOCTOTEXT_STATUS_OK;
+		DocToTextExtractedData* data = doctotext_process_file_ex(p_xps.c_str(), params, &st, &exc);
+		ok &= assert_true(st == DOCTOTEXT_STATUS_OK && data != NULL && exc == NULL, "rich XPS status OK");
+		std::string txt = data ? doctotext_extracted_data_get_text(data) : "";
+		ok &= assert_true(xps_img_calls == 1, "XPS ImageBrush callback called once (thumbnail skipped)");
+		size_t p_first = txt.find("{XPS_FIRST_ROW}");
+		size_t p_left = txt.find("XPS_LEFT");
+		size_t p_right = txt.find("XPS_RIGHT");
+		size_t p_bot = txt.find("XPS_BOTTOM");
+		ok &= assert_true(p_first != std::string::npos && p_left != std::string::npos &&
+		                  p_right != std::string::npos && p_bot != std::string::npos, "XPS tokens & {} escape");
+		ok &= assert_true(p_first < p_left && p_left < p_right && p_right < p_bot, "XPS RenderTransform reading order");
+		ok &= assert_true(txt.find("MCE_FALLBACK_OK") != std::string::npos &&
+		                  txt.find("UNSUPPORTED_X3D_SKIP") == std::string::npos,
+		                  "XPS MCE AlternateContent selects Fallback cleanly");
+		ok &= assert_true(txt.find("XPS_DOC2_PAGE") != std::string::npos, "XPS multi-FixedDocument extraction");
+		ok &= assert_true(txt.find("[IMG:Resources/scan page.png:") != std::string::npos,
+		                  "XPS ColorConvertedBitmap + %20 URI unescape OCR");
+		size_t lc = data ? doctotext_extracted_data_get_links_count(data) : 0;
+		DocToTextLink** lks = data ? doctotext_extracted_data_get_links(data) : NULL;
+		bool found_xps_link = false;
+		for (size_t li = 0; li < lc && lks; ++li)
+		{
+			DocToTextLink* lk = lks[li];
+			if (lk && std::strcmp(doctotext_link_get_url(lk), "https://example.org/xps-link") == 0)
+				found_xps_link = true;
+		}
+		ok &= assert_true(found_xps_link, "XPS FixedPage.NavigateUri extracted");
+		if (data) doctotext_free_extracted_data(data);
+		if (exc) doctotext_free_exception(exc);
+		doctotext_free_extractor_params(params);
+
+		PlainTextExtractor ext;
+		Metadata meta;
+		ok &= assert_true(ext.extractMetadata(p_xps, meta), "XPS extractMetadata");
+		ok &= assert_true(std::string(meta.author()) == "XpsAuthor", "XPS author");
+		ok &= assert_true(meta.pageCount() == 2, "XPS multi-doc pageCount");
+		ok &= assert_true(meta.hasField("title") && std::string(meta.getField("title").getString()) == "XpsTitle", "XPS title");
+
+		std::string oxps_txt;
+		ok &= assert_true(ext.processFile(p_oxps, oxps_txt) && oxps_txt.find("OXPS_TEXT_OK") != std::string::npos, "OpenXPS extraction");
+
+		// Verify embedded XPS (including renamed .bin) inside OFD <Attachments> triggers EmbeddedObjectExtractor -> XPSParser + ImageBrush OCR
+		{
+			std::vector<std::pair<std::string, std::string> > host_entries;
+			host_entries.push_back(std::make_pair("OFD.xml",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\" DocType=\"OFD\" Version=\"1.1\">"
+				"<ofd:DocBody><ofd:DocInfo/><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>"));
+			host_entries.push_back(std::make_pair("Doc_0/Document.xml",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<ofd:Document xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:Pages>"
+				"<ofd:Page ID=\"1\" BaseLoc=\"Pages/Page_0/Content.xml\"/>"
+				"</ofd:Pages><ofd:Attachments>Attachments.xml</ofd:Attachments></ofd:Document>"));
+			host_entries.push_back(std::make_pair("Doc_0/Pages/Page_0/Content.xml",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:Content><ofd:Layer ID=\"1\">"
+				"<ofd:TextObject Boundary=\"10 10 80 6\" Size=\"5\"><ofd:TextCode X=\"0\" Y=\"4\">OFD_HOST_BODY</ofd:TextCode></ofd:TextObject>"
+				"</ofd:Layer></ofd:Content></ofd:Page>"));
+			host_entries.push_back(std::make_pair("Doc_0/Attachments.xml",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<ofd:Attachments xmlns:ofd=\"http://www.ofdspec.org/2016\">"
+				"<ofd:Attachment Name=\"nested.bin\"><ofd:FileLoc>Attach/nested.bin</ofd:FileLoc></ofd:Attachment>"
+				"</ofd:Attachments>"));
+			host_entries.push_back(std::make_pair("Doc_0/Attach/nested.bin", xps_buf));
+			const std::string host_ofd = build_zip_from_entries(host_entries);
+
+			int emb_img_calls = 0;
+			DocToTextExtractorParams* eparams = doctotext_create_extractor_params();
+			doctotext_extractor_params_set_parse_embedded_files(eparams, 1);
+			doctotext_extractor_params_set_parse_document_images(eparams, 1);
+			doctotext_extractor_params_set_image_parser_callback(eparams, &test_image_cb, &emb_img_calls);
+			doctotext_status est = DOCTOTEXT_STATUS_OK;
+			DocToTextExtractedData* edata = doctotext_process_file_from_buffer_ex(
+				host_ofd.data(), host_ofd.size(), eparams, &est, NULL);
+			std::string etxt = edata ? doctotext_extracted_data_get_text(edata) : "";
+			ok &= assert_true(est == DOCTOTEXT_STATUS_OK && edata != NULL, "OFD+embedded XPS status OK");
+			ok &= assert_true(etxt.find("OFD_HOST_BODY") != std::string::npos &&
+			                  etxt.find("XPS_DOC2_PAGE") != std::string::npos &&
+			                  etxt.find("[IMG:Resources/scan page.png:") != std::string::npos &&
+			                  emb_img_calls == 1,
+			                  "OFD embedded renamed XPS text + ImageBrush OCR");
+			if (edata) doctotext_free_extracted_data(edata);
+			doctotext_free_extractor_params(eparams);
+		}
+
+		// Verify MXDC-style RenderTransform + Indices exact widths, omitted-space recovery, and RTL gap spacing
+		{
+			std::vector<std::pair<std::string, std::string> > sp_entries;
+			sp_entries.push_back(std::make_pair("[Content_Types].xml",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+				"<Default Extension=\"fdseq\" ContentType=\"application/vnd.ms-package.xps-fixeddocumentsequence+xml\"/>"
+				"<Default Extension=\"fdoc\" ContentType=\"application/vnd.ms-package.xps-fixeddocument+xml\"/>"
+				"<Default Extension=\"fpage\" ContentType=\"application/vnd.ms-package.xps-fixedpage+xml\"/>"
+				"</Types>"));
+			sp_entries.push_back(std::make_pair("_rels/.rels",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+				"<Relationship Type=\"http://schemas.microsoft.com/xps/2005/06/fixedrepresentation\" Target=\"/FixedDocumentSequence.fdseq\" Id=\"R1\"/>"
+				"</Relationships>"));
+			sp_entries.push_back(std::make_pair("FixedDocumentSequence.fdseq",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<FixedDocumentSequence xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+				"<DocumentReference Source=\"/Documents/1/FixedDocument.fdoc\"/>"
+				"</FixedDocumentSequence>"));
+			sp_entries.push_back(std::make_pair("Documents/1/FixedDocument.fdoc",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<FixedDocument xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+				"<PageContent Source=\"/Documents/1/Pages/1.fpage\"/>"
+				"</FixedDocument>"));
+			sp_entries.push_back(std::make_pair("Documents/1/Pages/1.fpage",
+				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+				"<FixedPage Width=\"793.76\" Height=\"1122.56\" xmlns=\"http://schemas.microsoft.com/xps/2005/06\">"
+				// Proportional scaled word-by-word line (gap 0.25-0.29 em < 0.30, underestimated only if 0.55 used)
+				"<Glyphs RenderTransform=\"0.0356188,0,0,0.0356188,0,0\" FontUri=\"/F1.odttf\" FontRenderingEmSize=\"327.68\" "
+				"OriginX=\"4577.28\" OriginY=\"1000\" Indices=\"70,45;82,52;90,70;82,52;85,32;78,52;72,52;85,33;86\" UnicodeString=\"coworkers\"/>"
+				"<Glyphs RenderTransform=\"0.0356188,0,0,0.0356188,0,0\" FontUri=\"/F1.odttf\" FontRenderingEmSize=\"327.68\" "
+				"OriginX=\"6091.2\" OriginY=\"1000\" Indices=\"68,53;69,53;82,53;88,53;87\" UnicodeString=\"about\"/>"
+				"<Glyphs RenderTransform=\"0.0356188,0,0,0.0356188,0,0\" FontUri=\"/F1.odttf\" FontRenderingEmSize=\"327.68\" "
+				"OriginX=\"6985.12\" OriginY=\"1000\" Indices=\"92,42;82,54;88,53;85\" UnicodeString=\"your\"/>"
+				// Omitted spaces inside single UnicodeString (baseline 'e'=52 vs 'e'=80, 'm'=87 vs 'm'=114)
+				"<Glyphs RenderTransform=\"0.0356188,0,0,0.0356188,0,0\" FontUri=\"/F1.odttf\" FontRenderingEmSize=\"327.68\" "
+				"OriginX=\"1000\" OriginY=\"2500\" "
+				"Indices=\"38,59;82,52;81,54;73,30;76,25;85,33;80,114;68,53;83,53;83,53;82,52;76,25;81,53;87,32;80,87;72,52;81,54;87\" "
+				"UnicodeString=\"Confirmappointment\"/>"
+				"<Glyphs RenderTransform=\"0.0356188,0,0,0.0356188,0,0\" FontUri=\"/F1.odttf\" FontRenderingEmSize=\"327.68\" "
+				"OriginX=\"1000\" OriginY=\"4000\" "
+				"Indices=\"72,52;80,87;68\" UnicodeString=\"ema\"/>"
+				// LTR-ordered Hebrew + Latin fragments + intra-run space
+				"<Glyphs FontUri=\"/F2.odttf\" FontRenderingEmSize=\"15\" OriginX=\"100\" OriginY=\"300\" "
+				"Indices=\"10,48;11,48;12,78;13,48;14\" UnicodeString=\"תירבה\"/>"
+				"<Glyphs FontUri=\"/F2.odttf\" FontRenderingEmSize=\"15\" OriginX=\"100\" OriginY=\"330\" "
+				"Indices=\"10,48;11,48;12,48;13,48;14\" UnicodeString=\"תוצרא\"/>"
+				"<Glyphs FontUri=\"/F2.odttf\" FontRenderingEmSize=\"15\" OriginX=\"100\" OriginY=\"360\" "
+				"Indices=\"10,48;11,48;12,78;13,48;14\" UnicodeString=\"ילמםו\"/>"
+				"<Glyphs FontUri=\"/F2.odttf\" FontRenderingEmSize=\"15\" OriginX=\"146\" OriginY=\"360\" "
+				"Indices=\"20,70;21,60;22\" UnicodeString=\"USA\"/>"
+				"</FixedPage>"));
+
+			const std::string sp_xps = build_zip_from_entries(sp_entries);
+			DocToTextExtractorParams* sp_params = doctotext_create_extractor_params();
+			doctotext_status sp_st = DOCTOTEXT_STATUS_OK;
+			DocToTextExtractedData* sp_data = doctotext_process_file_from_buffer_ex(
+				sp_xps.data(), sp_xps.size(), sp_params, &sp_st, NULL);
+			std::string sp_txt = sp_data ? doctotext_extracted_data_get_text(sp_data) : "";
+			ok &= assert_true(sp_st == DOCTOTEXT_STATUS_OK && sp_data != NULL, "MXDC spacing XPS status OK");
+			ok &= assert_true(sp_txt.find("coworkers about your") != std::string::npos,
+			                  "XPS Indices exact width preserves proportional word gaps");
+			ok &= assert_true(sp_txt.find("Confirm appointment") != std::string::npos,
+			                  "XPS per-glyph baseline recovers omitted intra-run spaces including wide m");
+			ok &= assert_true(sp_txt.find("תיר בה") != std::string::npos &&
+			                  sp_txt.find("ילמ םו USA") != std::string::npos,
+			                  "XPS RTL intra-run + fragment gap spacing preserved");
+			if (sp_data) doctotext_free_extracted_data(sp_data);
+			doctotext_free_extractor_params(sp_params);
+		}
+
+		std::remove(p_xps.c_str());
+		std::remove(p_xps_enc.c_str());
+		std::remove(p_oxps.c_str());
+	}
 
 	if (!ok)
 		return 1;

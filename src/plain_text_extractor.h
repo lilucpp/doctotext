@@ -89,7 +89,8 @@ namespace doctotext
 				PARSER_IMAGE,
 				PARSER_ARCHIVE, ///< Format sniffing only; archive extraction is intentionally unsupported.
 				PARSER_OFD,
-				PARSER_UOF
+				PARSER_UOF,
+				PARSER_XPS
 			};
 
 			/**

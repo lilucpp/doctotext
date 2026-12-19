@@ -50,6 +50,7 @@
 #include "odfxml_parser.h"
 #include "ofd_parser.h"
 #include "uof_parser.h"
+#include "xps_parser.h"
 #include <iostream>
 #include <memory>
 #include <stdio.h>
@@ -505,6 +506,30 @@ struct PlainTextExtractor::Implementation
 		return false;
 	}
 
+	bool isXPS(XPSParser& xps, bool& error, ParserType& parser_type)
+	{
+		if (m_verbose_logging)
+			xps.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			xps.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			xps.setManageXmlParser(false);
+		if (m_has_password)
+			xps.setPassword(m_password);
+		bool is_xps = xps.isXPS();
+		if (xps.error())
+		{
+			error = true;
+			return false;
+		}
+		if (is_xps)
+		{
+			parser_type = PARSER_XPS;
+			return true;
+		}
+		return false;
+	}
+
 	bool parseOFD(OFDParser& ofd, std::string& text)
 	{
 		if (m_verbose_logging)
@@ -524,6 +549,27 @@ struct PlainTextExtractor::Implementation
 		m_links.clear();
 		ofd.getLinks(m_links);
 		return ofd.error();
+	}
+
+	bool parseXPS(XPSParser& xps, std::string& text)
+	{
+		if (m_verbose_logging)
+			xps.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			xps.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			xps.setManageXmlParser(false);
+		if (m_image_callback && m_formatting_style.parse_document_images)
+			xps.setImageParserCallback(m_image_callback, m_image_user_data);
+		if (m_has_password)
+			xps.setPassword(m_password);
+		*m_log_stream << "Using XPS parser.\n";
+		text = xps.plainText(m_xml_parse_mode, m_formatting_style);
+		if (xps.encrypted())
+			m_is_encrypted = true;
+		m_links.clear();
+		xps.getLinks(m_links);
+		return xps.error();
 	}
 
 	bool parseUOF(UOFParser& uof, std::string& text)
@@ -944,6 +990,23 @@ struct PlainTextExtractor::Implementation
 		return uof.error();
 	}
 
+	bool parseXPSMetadata(XPSParser& xps, Metadata& metadata)
+	{
+		if (m_verbose_logging)
+			xps.setVerboseLogging(true);
+		if (m_log_stream != &std::cerr)
+			xps.setLogStream(*m_log_stream);
+		if (!m_manage_xml_parser)
+			xps.setManageXmlParser(false);
+		if (m_has_password)
+			xps.setPassword(m_password);
+		*m_log_stream << "Using XPS parser.\n";
+		metadata = xps.metaData();
+		if (xps.encrypted())
+			m_is_encrypted = true;
+		return xps.error();
+	}
+
 	bool detectByContent(const std::string* file_name,
 	                     const char* buffer,
 	                     size_t size,
@@ -1098,6 +1161,12 @@ bool PlainTextExtractor::probeFile(const std::string& file_name, ParserType& par
 			is_encrypted = uof.isEncryptedFile();
 			break;
 		}
+		case PARSER_XPS:
+		{
+			XPSParser xps(file_name);
+			is_encrypted = xps.isEncryptedFile();
+			break;
+		}
 		default:
 			is_encrypted = false;
 			break;
@@ -1136,6 +1205,8 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 		parser_type = PARSER_ODFXML;
 	else if (ext == "ofd")
 		parser_type = PARSER_OFD;
+	else if (ext == "xps" || ext == "oxps")
+		parser_type = PARSER_XPS;
 	else if (ext == "uof" || ext == "uot" || ext == "uos" || ext == "uop" ||
 	         ext == "uott" || ext == "uost" || ext == "uopt")
 		parser_type = PARSER_UOF;
@@ -1333,6 +1404,13 @@ bool PlainTextExtractor::Implementation::detectByContent(const std::string* file
 	{
 		std::unique_ptr<UOFParser> p = makeProbeParser<UOFParser>(file_name, buffer, size);
 		if (isUOF(*p, error, parser_type))
+			return true;
+		if (error)
+			return false;
+	}
+	{
+		std::unique_ptr<XPSParser> p = makeProbeParser<XPSParser>(file_name, buffer, size);
+		if (isXPS(*p, error, parser_type))
 			return true;
 		if (error)
 			return false;
@@ -1573,6 +1651,11 @@ bool PlainTextExtractor::Implementation::runSingleParser(ParserType parser_type,
 		{
 			std::unique_ptr<UOFParser> uof = makeProbeParser<UOFParser>(file_name, buffer, size);
 			return parseUOF(*uof, text);
+		}
+		case PARSER_XPS:
+		{
+			std::unique_ptr<XPSParser> xps = makeProbeParser<XPSParser>(file_name, buffer, size);
+			return parseXPS(*xps, text);
 		}
 		case PARSER_IMAGE:
 		{
@@ -1910,6 +1993,12 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 			error = impl->parseUOFMetadata(uof, metadata);
 			break;
 		}
+		case PARSER_XPS:
+		{
+			XPSParser xps(file_name);
+			error = impl->parseXPSMetadata(xps, metadata);
+			break;
+		}
 		case PARSER_ARCHIVE:
 		{
 			logArchiveUnsupported(*impl->m_log_stream, true);
@@ -2114,6 +2203,12 @@ bool PlainTextExtractor::extractMetadata(ParserType parser_type, bool fallback, 
 		{
 			UOFParser uof(buffer, size);
 			error = impl->parseUOFMetadata(uof, metadata);
+			break;
+		}
+		case PARSER_XPS:
+		{
+			XPSParser xps(buffer, size);
+			error = impl->parseXPSMetadata(xps, metadata);
 			break;
 		}
 		case PARSER_ARCHIVE:
