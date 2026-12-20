@@ -198,6 +198,11 @@ namespace doctotext
 			void setPasswordCallback(PasswordCallback callback, void* user_data = NULL);
 
 			/**
+				Sets optional original file path hint when parsing from memory buffer, used to safely resolve companion files such as Word HTML *.files/oledata.mso.
+			**/
+			void setSourcePathHint(const std::string& path);
+
+			/**
 				Fast single-pass probe of file type by content and whether the document requires a password.
 				Returns \c true if a supported parser type was recognized, \c false otherwise.
 			**/

@@ -164,6 +164,158 @@ namespace
 		return NULL;
 	}
 
+	bool looksLikeZlibHeader(const unsigned char* p, size_t len)
+	{
+		if (!p || len < 2)
+			return false;
+		if ((p[0] & 0x0Fu) != 0x08u || (p[0] >> 4u) > 7u)
+			return false;
+		unsigned int hdr = (static_cast<unsigned int>(p[0]) << 8u) | static_cast<unsigned int>(p[1]);
+		return (hdr % 31u) == 0u;
+	}
+
+	bool inflateZlibBounded(const unsigned char* src,
+	                        size_t src_len,
+	                        size_t max_out_bytes,
+	                        std::vector<unsigned char>& out)
+	{
+		out.clear();
+		if (!src || src_len < 2 || max_out_bytes == 0 || src_len > max_out_bytes ||
+		    src_len > static_cast<size_t>(UINT_MAX))
+			return false;
+
+		struct ZStreamGuard
+		{
+			z_stream zs;
+			bool inited;
+			ZStreamGuard() : inited(false) { std::memset(&zs, 0, sizeof(zs)); }
+			~ZStreamGuard()
+			{
+				if (inited)
+					inflateEnd(&zs);
+			}
+		} guard;
+
+		if (inflateInit(&guard.zs) != Z_OK)
+			return false;
+		guard.inited = true;
+
+		guard.zs.next_in = reinterpret_cast<Bytef*>(const_cast<unsigned char*>(src));
+		guard.zs.avail_in = static_cast<uInt>(src_len);
+
+		unsigned char chunk[65536];
+		while (true)
+		{
+			guard.zs.next_out = chunk;
+			guard.zs.avail_out = sizeof(chunk);
+			int rc = inflate(&guard.zs, Z_NO_FLUSH);
+			size_t have = sizeof(chunk) - guard.zs.avail_out;
+			if (have > 0)
+			{
+				if (have > max_out_bytes - out.size())
+				{
+					out.clear();
+					return false;
+				}
+				out.insert(out.end(), chunk, chunk + have);
+			}
+			if (rc == Z_STREAM_END)
+				return !out.empty();
+			if (rc != Z_OK)
+			{
+				out.clear();
+				return false;
+			}
+		}
+	}
+
+	bool extractFromMsoOLEStorage(ThreadSafeOLEStorage& storage,
+	                              const std::string& hint_name,
+	                              EmbeddedExtractionContext& ctx,
+	                              std::string& out_text)
+	{
+		if (!ctx.formatting.parse_embedded_files || !storage.isValid())
+			return false;
+		if (ctx.depth >= ctx.max_depth || ctx.extracted_count >= ctx.max_count)
+			return false;
+
+		EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
+		EmbeddedExtractionContext::ScopedDepth depth_guard(tls_scope.context());
+		EmbeddedExtractionContext& active_ctx = tls_scope.context();
+		++active_ctx.extracted_count;
+
+		std::vector<std::string> entries;
+		if (!storage.getStreamsAndStoragesList(entries) || entries.empty())
+			return false;
+		std::sort(entries.begin(), entries.end());
+
+		bool any_extracted = false;
+		size_t attempts = 0;
+		const size_t max_attempts = static_cast<size_t>(active_ctx.max_count) * 4u;
+		for (size_t i = 0; i < entries.size(); ++i)
+		{
+			if (active_ctx.extracted_count >= active_ctx.max_count || attempts >= max_attempts)
+				break;
+			const std::string& name = entries[i];
+			if (name.empty() || static_cast<unsigned char>(name[0]) < 0x20u)
+				continue;
+
+			std::vector<unsigned char> raw;
+			if (!readOLEStreamBytes(storage, name, active_ctx.max_bytes, raw) || raw.empty())
+				continue;
+
+			++attempts;
+			const std::string item_hint = hint_name.empty() ? name : (hint_name + "/" + name);
+			std::string sub_text;
+			if (raw.size() >= 16 && std::memcmp(raw.data(), "ActiveMime", 10) == 0)
+			{
+				if (extractFromMsoBuffer(raw.data(), raw.size(), item_hint, active_ctx, sub_text))
+				{
+					appendExtractedBlock(out_text, sub_text);
+					any_extracted = true;
+				}
+				continue;
+			}
+
+			std::vector<unsigned char> decoded;
+			const unsigned char* payload_ptr = NULL;
+			size_t payload_len = 0;
+			if (raw.size() >= 6 && looksLikeZlibHeader(raw.data() + 4, raw.size() - 4))
+			{
+				uint32_t expected_len = readU32LE(raw.data());
+				if (expected_len > 0 && expected_len <= active_ctx.max_bytes &&
+				    inflateZlibBounded(raw.data() + 4, raw.size() - 4, active_ctx.max_bytes, decoded))
+				{
+					payload_ptr = decoded.data();
+					payload_len = decoded.size();
+				}
+			}
+			if (payload_ptr == NULL && looksLikeZlibHeader(raw.data(), raw.size()) &&
+			    inflateZlibBounded(raw.data(), raw.size(), active_ctx.max_bytes, decoded))
+			{
+				payload_ptr = decoded.data();
+				payload_len = decoded.size();
+			}
+			if (payload_ptr == NULL &&
+			    ((raw.size() >= 8 && std::memcmp(raw.data(), "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0) ||
+			     (raw.size() >= 5 && std::memcmp(raw.data(), "%PDF-", 5) == 0) ||
+			     (raw.size() >= 4 && std::memcmp(raw.data(), "PK\x03\x04", 4) == 0) ||
+			     (raw.size() >= 5 && std::memcmp(raw.data(), "{\\rtf", 5) == 0)))
+			{
+				payload_ptr = raw.data();
+				payload_len = raw.size();
+			}
+
+			if (payload_ptr != NULL && payload_len > 0 &&
+			    extractFromEmbeddedContainerBuffer(payload_ptr, payload_len, item_hint, active_ctx, sub_text))
+			{
+				appendExtractedBlock(out_text, sub_text);
+				any_extracted = true;
+			}
+		}
+		return any_extracted;
+	}
+
 	bool readCStr(const unsigned char* data, size_t size, size_t& pos, std::string& out_str)
 	{
 		if (pos >= size)
@@ -937,6 +1089,11 @@ bool extractFromEmbeddedContainerBuffer(const unsigned char* data,
 	if (ctx.depth >= ctx.max_depth || ctx.extracted_count >= ctx.max_count)
 		return false;
 
+	if (size >= 16 && std::memcmp(data, "ActiveMime", 10) == 0)
+	{
+		return extractFromMsoBuffer(data, size, hint_name, ctx, out_text);
+	}
+
 	static const unsigned char kOle2Magic[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
 	if (size >= 8 && std::memcmp(data, kOle2Magic, 8) == 0)
 	{
@@ -944,14 +1101,66 @@ bool extractFromEmbeddedContainerBuffer(const unsigned char* data,
 		if (storage.isValid())
 		{
 			std::vector<std::string> entries;
-			if (storage.getStreamsAndStoragesList(entries) &&
-			    (hasStream(entries, "\x01Ole10Native") || findDirectPayloadStreamName(entries) != NULL))
+			if (storage.getStreamsAndStoragesList(entries))
 			{
-				return extractFromOLEStorage(storage, hint_name, ctx, out_text);
+				if (hasStream(entries, "\x01Ole10Native") || findDirectPayloadStreamName(entries) != NULL)
+				{
+					return extractFromOLEStorage(storage, hint_name, ctx, out_text);
+				}
+				if (!hasStream(entries, "WordDocument") &&
+				    !hasActualStreamIgnoreCase(storage, entries, "Workbook") &&
+				    !hasActualStreamIgnoreCase(storage, entries, "Book") &&
+				    !hasStream(entries, "PowerPoint Document"))
+				{
+					if (extractFromMsoOLEStorage(storage, hint_name, ctx, out_text))
+						return true;
+				}
 			}
 		}
 	}
 	return extractFromEmbeddedBuffer(data, size, hint_name, ctx, out_text);
+}
+
+bool extractFromMsoBuffer(const unsigned char* data,
+                          size_t size,
+                          const std::string& hint_name,
+                          EmbeddedExtractionContext& ctx,
+                          std::string& out_text)
+{
+	if (!ctx.formatting.parse_embedded_files || !data || size < 16 || size > ctx.max_bytes)
+		return false;
+	if (ctx.depth >= ctx.max_depth || ctx.extracted_count >= ctx.max_count)
+		return false;
+
+	if (std::memcmp(data, "ActiveMime", 10) == 0)
+	{
+		EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
+		EmbeddedExtractionContext::ScopedDepth depth_guard(tls_scope.context());
+		EmbeddedExtractionContext& active_ctx = tls_scope.context();
+		++active_ctx.extracted_count;
+
+		const size_t scan_limit = std::min<size_t>(size, 128);
+		for (size_t off = 12; off + 2 < scan_limit; ++off)
+		{
+			if (!looksLikeZlibHeader(data + off, size - off))
+				continue;
+			std::vector<unsigned char> inflated;
+			if (inflateZlibBounded(data + off, size - off, active_ctx.max_bytes, inflated))
+			{
+				return extractFromEmbeddedContainerBuffer(inflated.data(), inflated.size(), hint_name, active_ctx, out_text);
+			}
+		}
+		return false;
+	}
+
+	static const unsigned char kOle2Magic[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
+	if (std::memcmp(data, kOle2Magic, 8) == 0)
+	{
+		ThreadSafeOLEStorage storage(reinterpret_cast<const char*>(data), size);
+		if (storage.isValid())
+			return extractFromMsoOLEStorage(storage, hint_name, ctx, out_text);
+	}
+	return false;
 }
 
 void extractZipEmbeddings(DocToTextUnzip& zipfile,

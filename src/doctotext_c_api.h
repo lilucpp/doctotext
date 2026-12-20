@@ -257,6 +257,12 @@ typedef const char* (DOCTOTEXT_CALL *doctotext_password_callback)(const char* fi
  */
 void DOCTOTEXT_CALL doctotext_extractor_params_set_password_callback(DocToTextExtractorParams* extractor_params, doctotext_password_callback callback, void* user_data);
 
+/**
+ * @brief Sets optional original source file path hint when parsing from a buffer, allowing companion relative files (e.g. Word HTML *.files/oledata.mso) to be resolved safely.
+ * Pass NULL to clear any previously configured path hint.
+ */
+void DOCTOTEXT_CALL doctotext_extractor_params_set_source_path_hint(DocToTextExtractorParams* extractor_params, const char* path);
+
 /*-------------------------------------------------------------------------------------------------------------------------*/
 
 typedef struct DocToTextException DocToTextException;

@@ -12,8 +12,6 @@ def main():
         'unzip101e.zip',
         'wv2-0.2.3_patched_4-private_headers.tar.bz2',
         'wv2-0.2.3_patched_4-private_headers.tar.bz2.sha1',
-        'mimetic-0.9.7-fixed-i386-x86_64-macosx.tar.bz2',
-        'mimetic-0.9.7-fixed-i386-x86_64-macosx.tar.bz2.sha1',
     ]
 
     arches = ['x86_64-linux', 'x86-linux', 'win64', 'win32']
@@ -26,16 +24,6 @@ def main():
             f'libcharsetdetect-1.0-{arch}.tar.bz2',
             f'libcharsetdetect-1.0-{arch}.tar.bz2.sha1',
         ])
-        if arch == 'win32':
-            files.extend([
-                f'mimetic-0.9.7-{arch}-2.tar.bz2',
-                f'mimetic-0.9.7-{arch}-2.tar.bz2.sha1',
-            ])
-        else:
-            files.extend([
-                f'mimetic-0.9.7-{arch}.tar.bz2',
-                f'mimetic-0.9.7-{arch}.tar.bz2.sha1',
-            ])
         if 'win' in arch:
             files.extend([
                 f'pthreads-2.9.1-{arch}.tar.bz2',
@@ -50,14 +38,6 @@ def main():
 
     base_url = 'http://silvercoders.com/download/3rdparty/'
     headers = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
-
-    # If local mac files exist in 3rdparty, copy them
-    for mac_file in ['mimetic-0.9.7-fixed-i386-x86_64-macosx.tar.bz2', 'mimetic-0.9.7-fixed-i386-x86_64-macosx.tar.bz2.sha1']:
-        local_src = os.path.join('3rdparty', mac_file)
-        dest = os.path.join(target_dir, mac_file)
-        if os.path.exists(local_src) and not os.path.exists(dest):
-            shutil.copy2(local_src, dest)
-            print(f'Copied from repo: {mac_file}')
 
     success = 0
     for fn in files:

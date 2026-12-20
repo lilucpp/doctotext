@@ -27,6 +27,7 @@ class HTMLParser
 		void setLogStream(std::ostream& log_stream);
 		bool isHTML();
 		void getLinks(std::vector<Link>& links);
+		void getOleDataHrefs(std::vector<std::string>& hrefs) const;
 		std::string plainText(const FormattingStyle& formatting);
 		Metadata metaData();
 		///turns off charset decoding. It may be useful, if we want to decode data ourself (EML parser is an example).

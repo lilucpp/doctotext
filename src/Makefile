@@ -1,5 +1,5 @@
-CXXFLAGS = -O2 -std=c++14 -I../3rdparty/wv2/include -I../3rdparty/unzip101e -I../3rdparty/htmlcxx/include -I../3rdparty/jbig2dec -I../3rdparty/poppler_ccitt -I../3rdparty/poppler_decrypt -I../3rdparty/gmssl_lite/include -I../3rdparty/snappy
-LDFLAGS = ../3rdparty/unzip101e/ioapi.o ../3rdparty/unzip101e/unzip.o ../3rdparty/jbig2dec/libjbig2dec.a ../3rdparty/poppler_ccitt/libpoppler_ccitt.a ../3rdparty/poppler_decrypt/libpoppler_decrypt.a ../3rdparty/gmssl_lite/libgmssl_lite.a ../3rdparty/snappy/libsnappy.a
+CXXFLAGS = -O2 -std=c++14 -I../3rdparty/wv2/include -I../3rdparty/unzip101e -I../3rdparty/htmlcxx/include -I../3rdparty/jbig2dec -I../3rdparty/poppler_ccitt -I../3rdparty/poppler_decrypt -I../3rdparty/gmssl_lite/include -I../3rdparty/snappy -I../3rdparty/mimetic_src
+LDFLAGS = ../3rdparty/unzip101e/ioapi.o ../3rdparty/unzip101e/unzip.o ../3rdparty/jbig2dec/libjbig2dec.a ../3rdparty/poppler_ccitt/libpoppler_ccitt.a ../3rdparty/poppler_decrypt/libpoppler_decrypt.a ../3rdparty/gmssl_lite/libgmssl_lite.a ../3rdparty/snappy/libsnappy.a ../3rdparty/mimetic_src/libmimetic.a
 
 COMMON_OBJECTS = data_stream.o doc_parser.o embedded_object_extractor.o entities.o exception.o list_style.o rtf_parser.o odf_ooxml_parser.o html_parser.o iwork_parser.o iwork_iwa_parser.o metadata.o misc.o xml_fixer.o doctotext_unzip.o \
 	oshared.o pdf_parser.o plain_text_extractor.o ppt_parser.o xls_parser.o xlsb_parser.o thread_safe_ole_storage.o thread_safe_ole_stream_reader.o txt_parser.o \
@@ -32,12 +32,11 @@ ifneq (,$(filter $(ARCH),win32 win64))
     EXEEXT = .exe
     SOPRE =
     SOEXT = .dll
-    CXXFLAGS += -I../3rdparty/libiconv/include -I../3rdparty/libcharsetdetect/include -I../3rdparty/zlib/include -I../3rdparty/libxml2/include/libxml2 -I../3rdparty/pthreads/include -I../3rdparty/mimetic/include
+    CXXFLAGS += -I../3rdparty/libiconv/include -I../3rdparty/libcharsetdetect/include -I../3rdparty/zlib/include -I../3rdparty/libxml2/include/libxml2 -I../3rdparty/pthreads/include
     LDFLAGS += ../3rdparty/unzip101e/iowin32.o \
         ../3rdparty/wv2/$(LIBDIR)/libwv2.a \
         -L../3rdparty/htmlcxx/$(LIBDIR) -lhtmlcxx \
         -L../3rdparty/libcharsetdetect/lib -lcharsetdetect \
-        -L../3rdparty/mimetic/lib -lmimetic \
         -L../3rdparty/libxml2/$(LIBDIR) -lxml2 \
         -L../3rdparty/libiconv/$(LIBDIR) -liconv \
         -L../3rdparty/zlib/lib -lz \
@@ -50,7 +49,7 @@ else
     EXEEXT =
     XML2_CFLAGS ?= $(shell pkg-config libxml-2.0 --cflags 2>/dev/null || echo "-I../3rdparty/libxml2/usr/include -I../3rdparty/libxml2/usr/include/libxml2 -I/usr/include/libxml2")
     XML2_LIBS ?= $(shell pkg-config libxml-2.0 --libs 2>/dev/null || echo "-lxml2")
-    CXXFLAGS += $(XML2_CFLAGS) -I../3rdparty/libcharsetdetect/include -I../3rdparty/mimetic/include
+    CXXFLAGS += $(XML2_CFLAGS) -I../3rdparty/libcharsetdetect/include
     SOPRE = lib
     UNAME = $(shell uname)
     ifeq ($(UNAME),Darwin)
@@ -60,8 +59,7 @@ else
         CXXFLAGS += -arch x86_64 -mmacosx-version-min=10.9
         LDFLAGS += -arch x86_64 -mmacosx-version-min=10.9
         SHARED = -dynamiclib
-        LDFLAGS += ../3rdparty/mimetic/lib/libmimetic.a  \
-                   ../3rdparty/wv2/lib/libwv2.a \
+        LDFLAGS += ../3rdparty/wv2/lib/libwv2.a \
                    ../3rdparty/htmlcxx/lib/libhtmlcxx.a \
                    ../3rdparty/libcharsetdetect/lib/libcharsetdetect.a \
                    /usr/local/opt/libffi/lib/libffi.a \
@@ -76,8 +74,7 @@ else
         STRIP = strip
         SOEXT = .so
         SHARED = -shared
-        LDFLAGS += -L../3rdparty/mimetic/lib -lmimetic \
-                   -L../3rdparty/wv2/lib -lwv2 \
+        LDFLAGS += -L../3rdparty/wv2/lib -lwv2 \
                    -L../3rdparty/htmlcxx/lib -lhtmlcxx \
                    -L../3rdparty/libcharsetdetect/lib -lcharsetdetect \
                    -L../3rdparty/libxml2/usr/lib/x86_64-linux-gnu -L../3rdparty/libxml2/usr/lib $(XML2_LIBS) -lz \
@@ -102,11 +99,11 @@ endif
 
 all: doctotext$(EXEEXT) $(SOPRE)doctotext$(SOEXT)
 
-doctotext$(EXEEXT): $(OBJECTS) ../3rdparty/poppler_decrypt/libpoppler_decrypt.a ../3rdparty/gmssl_lite/libgmssl_lite.a ../3rdparty/snappy/libsnappy.a
+doctotext$(EXEEXT): $(OBJECTS) ../3rdparty/poppler_decrypt/libpoppler_decrypt.a ../3rdparty/gmssl_lite/libgmssl_lite.a ../3rdparty/snappy/libsnappy.a ../3rdparty/mimetic_src/libmimetic.a
 	$(CXX) -o doctotext$(EXEEXT) $(OBJECTS) $(LDFLAGS)
 	$(STRIP) doctotext$(EXEEXT)
 
-$(SOPRE)doctotext$(SOEXT): $(LIB_OBJECTS) ../3rdparty/poppler_decrypt/libpoppler_decrypt.a ../3rdparty/gmssl_lite/libgmssl_lite.a ../3rdparty/snappy/libsnappy.a
+$(SOPRE)doctotext$(SOEXT): $(LIB_OBJECTS) ../3rdparty/poppler_decrypt/libpoppler_decrypt.a ../3rdparty/gmssl_lite/libgmssl_lite.a ../3rdparty/snappy/libsnappy.a ../3rdparty/mimetic_src/libmimetic.a
 	$(CXX) $(SHARED) -o $(SOPRE)doctotext$(SOEXT) $(LIB_OBJECTS) $(LDFLAGS) $(DLL_LDFLAGS)
 	$(STRIP) $(SOPRE)doctotext$(SOEXT)
 

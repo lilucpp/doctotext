@@ -9,14 +9,22 @@
 #include "../src/xls_parser.h"
 #include "../src/xlsb_parser.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 #include <zlib.h>
+#ifdef _WIN32
+	#include <direct.h>
+#else
+	#include <sys/stat.h>
+	#include <unistd.h>
+#endif
 
 static void push_u16_le(std::string& dst, uint16_t v)
 {
@@ -2969,6 +2977,492 @@ static int test_step16_ole_embedded_odf()
 	return 0;
 }
 
+static std::string test_zlib_compress(const std::string& raw)
+{
+	uLongf zlen = compressBound(static_cast<uLong>(raw.size()));
+	std::string out(zlen, '\0');
+	if (compress2(reinterpret_cast<Bytef*>(&out[0]), &zlen,
+	              reinterpret_cast<const Bytef*>(raw.data()), static_cast<uLong>(raw.size()),
+	              Z_DEFAULT_COMPRESSION) != Z_OK)
+		return "";
+	out.resize(static_cast<size_t>(zlen));
+	return out;
+}
+
+static std::string test_base64_encode(const std::string& in)
+{
+	static const char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	out.reserve(((in.size() + 2) / 3) * 4);
+	for (size_t i = 0; i < in.size(); i += 3)
+	{
+		unsigned int b0 = static_cast<unsigned char>(in[i]);
+		unsigned int b1 = (i + 1 < in.size()) ? static_cast<unsigned char>(in[i + 1]) : 0;
+		unsigned int b2 = (i + 2 < in.size()) ? static_cast<unsigned char>(in[i + 2]) : 0;
+		unsigned int triple = (b0 << 16) | (b1 << 8) | b2;
+		out.push_back(kTbl[(triple >> 18) & 0x3F]);
+		out.push_back(kTbl[(triple >> 12) & 0x3F]);
+		out.push_back((i + 1 < in.size()) ? kTbl[(triple >> 6) & 0x3F] : '=');
+		out.push_back((i + 2 < in.size()) ? kTbl[triple & 0x3F] : '=');
+	}
+	return out;
+}
+
+static int test_make_dir(const char* p)
+{
+#ifdef _WIN32
+	return _mkdir(p);
+#else
+	return mkdir(p, 0755);
+#endif
+}
+
+static int test_remove_dir(const char* p)
+{
+#ifdef _WIN32
+	return _rmdir(p);
+#else
+	return rmdir(p);
+#endif
+}
+
+static int test_step17_mso_mhtml_and_companion_html()
+{
+	auto make_minimal_docx = [](const std::string& marker) -> std::string {
+		return build_zip_from_entries({
+			{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"},
+			{"word/document.xml", "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>" + marker + "</w:t></w:r></w:p></w:body></w:document>"}
+		});
+	};
+
+	// 17a. ActiveMime + zlib container (standalone & embedded)
+	std::string docx_active = make_minimal_docx("ACTIVE_MIME_DOCX_OK");
+	std::string z_active = test_zlib_compress(docx_active);
+	if (z_active.empty())
+	{
+		std::cerr << "FAIL: Step17 zlib compress failed\n";
+		return 1;
+	}
+	std::string active_mso = "ActiveMime";
+	active_mso.append(2, '\0');
+	active_mso.append("\x01\xf0", 2);
+	active_mso.append(4, '\0');
+	push_u32_le(active_mso, static_cast<uint32_t>(docx_active.size()));
+	active_mso += z_active;
+	{
+		doctotext::PlainTextExtractor ex;
+		std::string out;
+		if (!ex.processFile(active_mso.data(), active_mso.size(), out) ||
+		    out.find("ACTIVE_MIME_DOCX_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17a standalone ActiveMime extraction failed: " << out << "\n";
+			return 1;
+		}
+	}
+
+	// 17b. OLE2 .mso ([4B LE size] + zlib) inside MHTML (MIME-Version + multipart/related without From/Date),
+	// plus MHTML nested inside a DOCX OLE1 Package!
+	std::string docx_mso = make_minimal_docx("OLE2_MSO_STREAM_OK");
+	std::string z_mso = test_zlib_compress(docx_mso);
+	std::string mso_stream;
+	push_u32_le(mso_stream, static_cast<uint32_t>(docx_mso.size()));
+	mso_stream += z_mso;
+	OleSpecNode mso_root{"Root Entry", true, "", {
+		OleSpecNode{"_1696772209", false, mso_stream, {}}
+	}};
+	std::string ole_mso_bin = build_ole2_from_tree(mso_root);
+	std::string b64_mso = test_base64_encode(ole_mso_bin);
+
+	std::string mhtml =
+		"MIME-Version: 1.0\r\n"
+		"Content-Type: multipart/related; boundary=\"----=_MSO_BOUNDARY_17\"\r\n"
+		"\r\n"
+		"------=_MSO_BOUNDARY_17\r\n"
+		"Content-Location: file:///C:/Doc/page.htm\r\n"
+		"Content-Transfer-Encoding: quoted-printable\r\n"
+		"Content-Type: text/html; charset=\"utf-8\"\r\n"
+		"\r\n"
+		"<html><body><p>MHTML_BODY_MAIN_OK</p></body></html>\r\n"
+		"------=_MSO_BOUNDARY_17\r\n"
+		"Content-Location: file:///C:/Doc/page.files/oledata.mso\r\n"
+		"Content-Transfer-Encoding: base64\r\n"
+		"Content-Type: application/x-mso\r\n"
+		"\r\n" +
+		b64_mso + "\r\n"
+		"------=_MSO_BOUNDARY_17\r\n"
+		"Content-Location: file:///C:/Doc/page.files/filelist.xml\r\n"
+		"Content-Type: text/xml\r\n"
+		"\r\n"
+		"<xml>FILELIST_NOISE_MARKER</xml>\r\n"
+		"------=_MSO_BOUNDARY_17--\r\n";
+
+	{
+		doctotext::PlainTextExtractor ex;
+		doctotext::FormattingStyle fmt;
+		fmt.parse_embedded_files = true;
+		ex.setFormattingStyle(fmt);
+		std::string out_mhtml;
+		if (!ex.processFile(mhtml.data(), mhtml.size(), out_mhtml) ||
+		    out_mhtml.find("MHTML_BODY_MAIN_OK") == std::string::npos ||
+		    out_mhtml.find("OLE2_MSO_STREAM_OK") == std::string::npos ||
+		    out_mhtml.find("FILELIST_NOISE_MARKER") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step17b MHTML + application/x-mso extraction failed: " << out_mhtml << "\n";
+			return 1;
+		}
+
+		// MHTML embedded inside DOCX Ole10Native Package
+		std::string pkg_blob = make_ole10_native_stream("nested.mhtml", "C:\\tmp\\nested.mhtml", mhtml);
+		OleSpecNode pkg_ole_root{"Root Entry", true, "", {
+			OleSpecNode{"\x01Ole10Native", false, pkg_blob, {}}
+		}};
+		std::string outer_docx = build_zip_from_entries({
+			{"[Content_Types].xml", "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"},
+			{"word/document.xml", "<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>OUTER_DOCX_HOST</w:t></w:r></w:p></w:body></w:document>"},
+			{"word/embeddings/oleObject1.bin", build_ole2_from_tree(pkg_ole_root)}
+		});
+		std::string out_nested;
+		if (!ex.processFile(outer_docx.data(), outer_docx.size(), out_nested) ||
+		    out_nested.find("OUTER_DOCX_HOST") == std::string::npos ||
+		    out_nested.find("MHTML_BODY_MAIN_OK") == std::string::npos ||
+		    out_nested.find("OLE2_MSO_STREAM_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17b nested MHTML inside DOCX failed: " << out_nested << "\n";
+			return 1;
+		}
+
+		// MHTML claiming charset="GB2312" while actually encoded in UTF-8 with <meta charset=UTF-8> (Yozo pattern)
+		std::string mislabeled_mhtml =
+			"MIME-Version: 1.0\r\n"
+			"Content-Type: multipart/related; boundary=\"----=_YOZO_BOUNDARY\"\r\n\r\n"
+			"------=_YOZO_BOUNDARY\r\n"
+			"Content-Type: text/html; charset=\"GB2312\"\r\n\r\n"
+			"<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"></head>"
+			"<body><p>\xE7\xA7\x98\xE5\xAF\x86" "\xE2\x98\x85" "10\xE5\xB9\xB4_YOZO_UTF8</p></body></html>\r\n"
+			"------=_YOZO_BOUNDARY--\r\n";
+		std::string out_yozo;
+		if (!ex.processFile(mislabeled_mhtml.data(), mislabeled_mhtml.size(), out_yozo) ||
+		    out_yozo.find("\xE7\xA7\x98\xE5\xAF\x86") == std::string::npos ||
+		    out_yozo.find("YOZO_UTF8") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17b mislabeled UTF-8 MHTML charset guard failed: " << out_yozo << "\n";
+			return 1;
+		}
+
+		// parse_embedded_files=false skips MSO part
+		fmt.parse_embedded_files = false;
+		ex.setFormattingStyle(fmt);
+		std::string out_mhtml_off;
+		if (!ex.processFile(mhtml.data(), mhtml.size(), out_mhtml_off) ||
+		    out_mhtml_off.find("MHTML_BODY_MAIN_OK") == std::string::npos ||
+		    out_mhtml_off.find("OLE2_MSO_STREAM_OK") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step17b parse_embedded_files=false leaked MSO: " << out_mhtml_off << "\n";
+			return 1;
+		}
+	}
+
+	// 17c. Word HTML companion *.files/oledata.mso + C API source_path_hint + traversal guard
+	{
+		const char* base_dir = "tmp_step17_html_mso";
+		const char* host_dir = "tmp_step17_html_mso/sub";
+		const char* files_dir = "tmp_step17_html_mso/sub/sample.files";
+		test_make_dir(base_dir);
+		test_make_dir(host_dir);
+		test_make_dir(files_dir);
+
+		std::string html_path = "tmp_step17_html_mso/sub/sample.htm";
+		std::string companion_path = "tmp_step17_html_mso/sub/sample.files/oledata.mso";
+		std::string escape_path = "tmp_step17_html_mso/secret.mso";
+
+		struct DirCleanup {
+			const char* f1;
+			const char* f2;
+			const char* f3;
+			const char* d1;
+			const char* d2;
+			const char* d3;
+			~DirCleanup() {
+				std::remove(f1);
+				std::remove(f2);
+				std::remove(f3);
+				test_remove_dir(d1);
+				test_remove_dir(d2);
+				test_remove_dir(d3);
+			}
+		} cleanup{html_path.c_str(), companion_path.c_str(), escape_path.c_str(), files_dir, host_dir, base_dir};
+
+		auto write_bin = [](const std::string& p, const std::string& d) -> bool {
+			std::ofstream ofs(p.c_str(), std::ios::binary | std::ios::trunc);
+			if (!ofs.is_open()) return false;
+			ofs.write(d.data(), static_cast<std::streamsize>(d.size()));
+			return ofs.good();
+		};
+
+		// Put a secret ActiveMime in parent directory and a valid ActiveMime in companion dir
+		std::string secret_docx = make_minimal_docx("TRAVERSAL_SECRET_LEAK");
+		std::string secret_mso = "ActiveMime";
+		secret_mso.append(2, '\0'); secret_mso.append("\x01\xf0", 2); secret_mso.append(4, '\0');
+		push_u32_le(secret_mso, static_cast<uint32_t>(secret_docx.size()));
+		secret_mso += test_zlib_compress(secret_docx);
+
+		std::string html_content =
+			"<html><head>"
+			"<meta http-equiv=Content-Type content=\"text/html; charset=utf-8\">"
+			"<link rel=OLE-Object-Data href=\"sample.files/oledata.mso\">"
+			"<link rel=OLE-Object-Data href=\"../secret.mso\">"
+			"<link rel=OLE-Object-Data href=\"/etc/passwd\">"
+			"</head><body><p>HTML_COMPANION_BODY</p></body></html>";
+
+		if (!write_bin(html_path, html_content) ||
+		    !write_bin(companion_path, ole_mso_bin) ||
+		    !write_bin(escape_path, secret_mso))
+		{
+			std::cerr << "FAIL: Step17c failed to write companion HTML test fixtures\n";
+			return 1;
+		}
+
+		// File path extraction
+		doctotext::PlainTextExtractor ex;
+		std::string out_file;
+		if (!ex.processFile(html_path, out_file) ||
+		    out_file.find("HTML_COMPANION_BODY") == std::string::npos ||
+		    out_file.find("OLE2_MSO_STREAM_OK") == std::string::npos ||
+		    out_file.find("TRAVERSAL_SECRET_LEAK") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step17c HTML companion extraction or traversal guard failed: " << out_file << "\n";
+			return 1;
+		}
+
+		// Buffer extraction via C API with source_path_hint
+		DocToTextExtractorParams* params = doctotext_create_extractor_params();
+		doctotext_extractor_params_set_parser_type(params, DOCTOTEXT_PARSER_HTML);
+		doctotext_extractor_params_set_parse_embedded_files(params, 1);
+		doctotext_extractor_params_set_source_path_hint(params, html_path.c_str());
+		doctotext_status status = DOCTOTEXT_STATUS_ERROR;
+		DocToTextExtractedData* data = doctotext_process_file_from_buffer_ex(
+			html_content.data(), html_content.size(), params, &status, NULL);
+		std::string out_c = (data && doctotext_extracted_data_get_text(data))
+			? doctotext_extracted_data_get_text(data) : "";
+		if (data) doctotext_free_extracted_data(data);
+		doctotext_free_extractor_params(params);
+		if (status != DOCTOTEXT_STATUS_OK ||
+		    out_c.find("HTML_COMPANION_BODY") == std::string::npos ||
+		    out_c.find("OLE2_MSO_STREAM_OK") == std::string::npos ||
+		    out_c.find("TRAVERSAL_SECRET_LEAK") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step17c C API buffer+hint HTML companion failed: " << out_c << "\n";
+			return 1;
+		}
+
+		// parse_embedded_files=false skips companion .mso
+		doctotext::FormattingStyle fmt_off;
+		fmt_off.parse_embedded_files = false;
+		ex.setFormattingStyle(fmt_off);
+		std::string out_off;
+		if (!ex.processFile(html_path, out_off) ||
+		    out_off.find("HTML_COMPANION_BODY") == std::string::npos ||
+		    out_off.find("OLE2_MSO_STREAM_OK") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step17c parse_embedded_files=false leaked companion MSO: " << out_off << "\n";
+			return 1;
+		}
+	}
+
+	// 17d. Boundary & security tests from Code Review:
+	// - ActiveMime recursion depth guard (6-level nested ActiveMime must halt before inner marker; 2-level succeeds)
+	// - Standalone OLE2 .mso buffer + corrupt .mso rejection
+	// - Disguised MHTML parsed with PARSER_HTML
+	// - URL-encoded path traversal (%2e%2e, %00, file://) & multi-token rel="alternate OLE-Object-Data"
+	// - us-ascii MIME claim with raw GB2312 + <meta charset=gb2312>
+	{
+		auto wrap_active_mime = [&](const std::string& inner) -> std::string {
+			std::string am = "ActiveMime";
+			am.append(2, '\0');
+			am.append("\x01\xf0", 2);
+			am.append(4, '\0');
+			push_u32_le(am, static_cast<uint32_t>(inner.size()));
+			am += test_zlib_compress(inner);
+			return am;
+		};
+
+		doctotext::PlainTextExtractor ex;
+
+		// 2-level ActiveMime succeeds
+		std::string depth2 = wrap_active_mime(wrap_active_mime(make_minimal_docx("ACTIVE_DEPTH2_OK")));
+		std::string out_d2;
+		if (!ex.processFile(depth2.data(), depth2.size(), out_d2) ||
+		    out_d2.find("ACTIVE_DEPTH2_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17d 2-level ActiveMime extraction failed: " << out_d2 << "\n";
+			return 1;
+		}
+
+		// 6-level ActiveMime exceeds kMaxEmbedDepth (4) and must terminate safely without reaching inner payload
+		std::string depth6 = make_minimal_docx("ACTIVE_DEPTH6_STOPPED");
+		for (int d = 0; d < 6; ++d)
+			depth6 = wrap_active_mime(depth6);
+		std::string out_d6;
+		ex.processFile(depth6.data(), depth6.size(), out_d6);
+		if (out_d6.find("ACTIVE_DEPTH6_STOPPED") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step17d 6-level ActiveMime bypassed depth limit\n";
+			return 1;
+		}
+
+		// Standalone OLE2 .mso buffer + corrupt .mso rejection
+		std::string out_ole_mso;
+		if (!ex.processFile(ole_mso_bin.data(), ole_mso_bin.size(), out_ole_mso) ||
+		    out_ole_mso.find("OLE2_MSO_STREAM_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17d standalone OLE2 .mso buffer failed: " << out_ole_mso << "\n";
+			return 1;
+		}
+		// Raw zlib stream inside OLE2 .mso without 4B length prefix (also checks fallback when offset+4 matches zlib header)
+		std::string raw_zlib_mso_stream = test_zlib_compress(make_minimal_docx("RAW_ZLIB_MSO_OK"));
+		OleSpecNode raw_z_root{"Root Entry", true, "", {
+			OleSpecNode{"_1001", false, raw_zlib_mso_stream, {}}
+		}};
+		std::string raw_z_mso = build_ole2_from_tree(raw_z_root);
+		std::string out_raw_z;
+		if (!ex.processFile(raw_z_mso.data(), raw_z_mso.size(), out_raw_z) ||
+		    out_raw_z.find("RAW_ZLIB_MSO_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17d raw-zlib OLE2 .mso extraction failed: " << out_raw_z << "\n";
+			return 1;
+		}
+		const std::string bad_am = "ActiveMime\x00\x00\x01\xf0\x00\x00\x00\x00NOT_ZLIB_CORRUPT";
+		std::string bad_out;
+		if (ex.processFile(bad_am.data(), bad_am.size(), bad_out))
+		{
+			std::cerr << "FAIL: Step17d corrupt ActiveMime should fail cleanly\n";
+			return 1;
+		}
+
+		// Disguised MHTML parsed with PARSER_HTML routes to EMLParser and extracts .mso
+		doctotext::PlainTextExtractor ex_html(doctotext::PlainTextExtractor::PARSER_HTML);
+		std::string out_disguised;
+		if (!ex_html.processFile(doctotext::PlainTextExtractor::PARSER_HTML, true, mhtml.data(), mhtml.size(), out_disguised) ||
+		    out_disguised.find("MHTML_BODY_MAIN_OK") == std::string::npos ||
+		    out_disguised.find("OLE2_MSO_STREAM_OK") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17d disguised MHTML under PARSER_HTML failed: " << out_disguised << "\n";
+			return 1;
+		}
+
+		// us-ascii MIME part with raw GB2312 bytes (\xC3\xDC\xC2\xEB = 密码) + <meta charset=gb2312>
+		std::string usascii_gbk_mhtml =
+			"MIME-Version: 1.0\r\n"
+			"Content-Type: multipart/related; boundary=\"----=_GBK_MHTML\"\r\n\r\n"
+			"------=_GBK_MHTML\r\n"
+			"Content-Type: text/html; charset=\"us-ascii\"\r\n\r\n"
+			"<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=gb2312\"></head>"
+			"<body><p>\xC3\xDC\xC2\xEB_GBK_MHTML</p></body></html>\r\n"
+			"------=_GBK_MHTML--\r\n";
+		std::string out_gbk;
+		if (!ex.processFile(usascii_gbk_mhtml.data(), usascii_gbk_mhtml.size(), out_gbk) ||
+		    out_gbk.find("\xE5\xAF\x86\xE7\xA0\x81_GBK_MHTML") == std::string::npos)
+		{
+			std::cerr << "FAIL: Step17d us-ascii+GB2312 MHTML decoding failed: " << out_gbk << "\n";
+			return 1;
+		}
+
+		// Encoded path traversal (%2e%2e, %00, file://) + multi-token rel="alternate OLE-Object-Data" + %20 space folder
+		const char* t_base = "tmp_step17d_guard";
+		const char* t_sub = "tmp_step17d_guard/host";
+		const char* t_files = "tmp_step17d_guard/host/my files";
+		test_make_dir(t_base);
+		test_make_dir(t_sub);
+		test_make_dir(t_files);
+		std::string h_file = "tmp_step17d_guard/host/index.htm";
+		std::string c_file = "tmp_step17d_guard/host/my files/oledata.mso";
+		std::string s_file = "tmp_step17d_guard/secret.mso";
+		struct TCleanup {
+			std::string f1, f2, f3;
+			const char *d1, *d2, *d3;
+			~TCleanup() {
+				std::remove(f1.c_str());
+				std::remove(f2.c_str());
+				std::remove(f3.c_str());
+				test_remove_dir(d1);
+				test_remove_dir(d2);
+				test_remove_dir(d3);
+			}
+		} tc{h_file, c_file, s_file, t_files, t_sub, t_base};
+
+		std::string enc_html =
+			"<html><head><meta charset=\"utf-8\">"
+			"<link rel=\"alternate OLE-Object-Data\" href=\"./my%20files/oledata.mso\">"
+			"<link rel=\"OLE-Object-Data\" href=\"%2e%2e/secret.mso\">"
+			"<link rel=\"OLE-Object-Data\" href=\"my%20files/oledata.mso%00.txt\">"
+			"<link rel=\"OLE-Object-Data\" href=\"file:///etc/passwd\">"
+			"</head><body><p>STEP17D_GUARD_BODY</p></body></html>";
+		std::string sec_bin = wrap_active_mime(make_minimal_docx("STEP17D_SECRET_LEAK"));
+		auto wr = [](const std::string& p, const std::string& d) {
+			std::ofstream ofs(p.c_str(), std::ios::binary | std::ios::trunc);
+			ofs.write(d.data(), static_cast<std::streamsize>(d.size()));
+		};
+		wr(h_file, enc_html);
+		wr(c_file, ole_mso_bin);
+		wr(s_file, sec_bin);
+
+		std::string out_guard;
+		if (!ex.processFile(h_file, out_guard) ||
+		    out_guard.find("STEP17D_GUARD_BODY") == std::string::npos ||
+		    out_guard.find("OLE2_MSO_STREAM_OK") == std::string::npos ||
+		    out_guard.find("STEP17D_SECRET_LEAK") != std::string::npos)
+		{
+			std::cerr << "FAIL: Step17d encoded traversal/multi-token rel failed: " << out_guard << "\n";
+			return 1;
+		}
+
+		// 17e. Multi-threaded MHTML + HTML + EML concurrent parsing under 8 threads (verifies lock-free thread-safe mimetic + TLS isolation)
+		std::atomic<bool> mt_ok(true);
+		std::vector<std::thread> workers;
+		for (int t = 0; t < 8; ++t)
+		{
+			workers.emplace_back([&, t]() {
+				for (int iter = 0; iter < 50; ++iter)
+				{
+					doctotext::PlainTextExtractor mt_ex;
+					doctotext::FormattingStyle mt_fmt;
+					mt_fmt.parse_embedded_files = true;
+					mt_ex.setFormattingStyle(mt_fmt);
+					std::string mt_out;
+					if ((t + iter) % 2 == 0)
+					{
+						if (!mt_ex.processFile(mhtml.data(), mhtml.size(), mt_out) ||
+						    mt_out.find("MHTML_BODY_MAIN_OK") == std::string::npos ||
+						    mt_out.find("OLE2_MSO_STREAM_OK") == std::string::npos)
+						{
+							mt_ok = false;
+						}
+					}
+					else
+					{
+						if (!mt_ex.processFile(h_file, mt_out) ||
+						    mt_out.find("STEP17D_GUARD_BODY") == std::string::npos ||
+						    mt_out.find("OLE2_MSO_STREAM_OK") == std::string::npos)
+						{
+							mt_ok = false;
+						}
+					}
+				}
+			});
+		}
+		for (size_t i = 0; i < workers.size(); ++i)
+			workers[i].join();
+		if (!mt_ok)
+		{
+			std::cerr << "FAIL: Step17e concurrent MHTML/HTML+.mso parsing failed\n";
+			return 1;
+		}
+	}
+
+	std::cout << "PASS: Step 17 ActiveMime/.mso, MHTML, nested MHTML, companion HTML, and path traversal guards\n";
+	return 0;
+}
+
 int main()
 {
 	if (test_step1_unified_switch_pdf() != 0)
@@ -3000,6 +3494,8 @@ int main()
 	if (test_step15_archive_parser_callback() != 0)
 		return 1;
 	if (test_step16_ole_embedded_odf() != 0)
+		return 1;
+	if (test_step17_mso_mhtml_and_companion_html() != 0)
 		return 1;
 	std::cout << "office_embedded_test PASSED.\n";
 	return 0;

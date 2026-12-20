@@ -248,6 +248,7 @@ struct DocToTextExtractorParams
 	doctotext_password_callback m_password_callback;
 	void* m_password_user_data;
 	CPasswordCallbackWrapperData m_password_wrapper_data;
+	std::string m_source_path_hint;
 
 	DocToTextExtractorParams()
 	{
@@ -384,6 +385,13 @@ void DOCTOTEXT_CALL doctotext_extractor_params_set_password_callback(DocToTextEx
 		return;
 	extractor_params->m_password_callback = callback;
 	extractor_params->m_password_user_data = user_data;
+}
+
+void DOCTOTEXT_CALL doctotext_extractor_params_set_source_path_hint(DocToTextExtractorParams* extractor_params, const char* path)
+{
+	if (!extractor_params)
+		return;
+	extractor_params->m_source_path_hint = path ? std::string(path) : std::string();
 }
 
 struct DocToTextException
@@ -845,6 +853,8 @@ static void init_extractor(PlainTextExtractor& extractor, DocToTextExtractorPara
 		extractor_params->m_password_wrapper_data.c_user_data = extractor_params->m_password_user_data;
 		extractor.setPasswordCallback(&c_password_callback_bridge, &extractor_params->m_password_wrapper_data);
 	}
+	if (!extractor_params->m_source_path_hint.empty())
+		extractor.setSourcePathHint(extractor_params->m_source_path_hint);
 }
 
 static void handle_bad_alloc(DocToTextException** exception)

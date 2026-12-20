@@ -10,7 +10,6 @@ GB_CMAP_VERSION=1-5
 CNS_CMAP_VERSION=1-6
 TO_UNICODE_CMAP_VERSION=20091116
 LIBCHARSETDETECT_VERSION=1.0
-MIMETIC_VERSION=0.9.7
 
 ifneq (,$(filter $(ARCH),win32 win64))
 	ifeq ($(ARCH),win32)
@@ -30,7 +29,6 @@ ifeq ($(ARCH),x86-linux)
 else
 	UNAME = $(shell uname)
 	ifeq ($(UNAME),Darwin)
-		MIMETIC_VERSION = 0.9.7-fixed
 		ARCH = i386-x86_64-macosx
 		ifdef MACOSX_ARCH
 			ARCH_FLAGS = -arch $(MACOSX_ARCH)
@@ -143,11 +141,6 @@ libcharsetdetect:
 	@echo "Using pre-configured libcharsetdetect for aarch64"
 	touch libcharsetdetect
 
-mimetic:
-	@echo "Using pre-configured mimetic for aarch64"
-	mkdir -p mimetic/include mimetic/lib
-	touch mimetic
-
 else
 
 ifeq ($(WIN),1)
@@ -195,28 +188,6 @@ libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2:
 libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2.sha1:
 	$(call download_dep,$@)
 
-ifeq ($(ARCH),win32)
-mimetic: mimetic-$(MIMETIC_VERSION)-$(ARCH)-2.tar.bz2 mimetic-$(MIMETIC_VERSION)-$(ARCH)-2.tar.bz2.sha1
-	if [ -f mimetic-$(MIMETIC_VERSION)-$(ARCH)-2.tar.bz2.sha1 ]; then sha1sum -c mimetic-$(MIMETIC_VERSION)-$(ARCH)-2.tar.bz2.sha1 || true; fi
-	tar -xjvf mimetic-$(MIMETIC_VERSION)-$(ARCH)-2.tar.bz2
-	touch mimetic
-
-mimetic-$(MIMETIC_VERSION)-$(ARCH)-2.tar.bz2:
-	$(call download_dep,$@)
-mimetic-$(MIMETIC_VERSION)-$(ARCH)-2.tar.bz2.sha1:
-	$(call download_dep,$@)
-else
-mimetic: mimetic-$(MIMETIC_VERSION)-$(ARCH).tar.bz2 mimetic-$(MIMETIC_VERSION)-$(ARCH).tar.bz2.sha1
-	if [ -f mimetic-$(MIMETIC_VERSION)-$(ARCH).tar.bz2.sha1 ]; then sha1sum -c mimetic-$(MIMETIC_VERSION)-$(ARCH).tar.bz2.sha1 || true; fi
-	tar -xjvf mimetic-$(MIMETIC_VERSION)-$(ARCH).tar.bz2
-	touch mimetic
-
-mimetic-$(MIMETIC_VERSION)-$(ARCH).tar.bz2:
-	$(call download_dep,$@)
-mimetic-$(MIMETIC_VERSION)-$(ARCH).tar.bz2.sha1:
-	$(call download_dep,$@)
-endif
-
 endif
 
 unzip: unzip101e/unzip.o
@@ -231,7 +202,7 @@ poppler_ccitt: poppler_ccitt/libpoppler_ccitt.a
 poppler_ccitt/libpoppler_ccitt.a:
 	cd poppler_ccitt && $(MAKE) CXX="$(CXX)" CXXFLAGS="$(ARCH_FLAGS) -O2 -std=c++14"
 
-.PHONY: jbig2dec poppler_ccitt poppler_decrypt gmssl_lite snappy clean
+.PHONY: jbig2dec poppler_ccitt poppler_decrypt gmssl_lite snappy mimetic mimetic_src clean
 
 poppler_decrypt: poppler_decrypt/libpoppler_decrypt.a
 
@@ -244,6 +215,15 @@ snappy: snappy/libsnappy.a
 
 snappy/libsnappy.a: snappy/snappy.cc snappy/snappy-sinksource.cc snappy/snappy-stubs-internal.cc snappy/Makefile snappy/snappy-stubs-public.h
 	cd snappy && $(MAKE) CXX="$(CXX)" CXXFLAGS="$(ARCH_FLAGS) -O2 -std=c++14 $(SNAPPY_ABI_FLAGS)"
+
+mimetic: mimetic_src/libmimetic.a
+
+mimetic_src: mimetic_src/libmimetic.a
+
+MIMETIC_SRCS := $(wildcard mimetic_src/mimetic/*.cxx mimetic_src/mimetic/*.h mimetic_src/mimetic/*/*.cxx mimetic_src/mimetic/*/*.h)
+
+mimetic_src/libmimetic.a: mimetic_src/Makefile $(MIMETIC_SRCS)
+	cd mimetic_src && $(MAKE) CXX="$(CXX)" AR="$(AR)" CXXFLAGS="$(ARCH_FLAGS) -O2 -std=c++14 $(SNAPPY_ABI_FLAGS)"
 
 gmssl_lite: gmssl_lite/libgmssl_lite.a
 
@@ -326,6 +306,7 @@ clean:
 	rm -rf wv2
 	rm -rf libcharsetdetect
 	rm -rf mimetic
+	$(MAKE) -C mimetic_src clean
 	$(MAKE) -C jbig2dec clean
 	$(MAKE) -C poppler_ccitt clean
 	$(MAKE) -C poppler_decrypt clean

@@ -53,7 +53,7 @@ apt-get "${APT_OPTS[@]}" update -qq
 
 (
     cd "${TMP_ROOT}"
-    apt-get "${APT_OPTS[@]}" source -qq htmlcxx mimetic
+    apt-get "${APT_OPTS[@]}" source -qq htmlcxx
 )
 
 (
@@ -75,22 +75,3 @@ apt-get "${APT_OPTS[@]}" update -qq
     cp -a install_out/lib/*.a "${REPO_ROOT}/3rdparty/htmlcxx/lib/"
 )
 touch 3rdparty/htmlcxx
-
-(
-    cd "${TMP_ROOT}"/mimetic-*
-    cp -f /usr/share/misc/config.guess config.guess || true
-    cp -f /usr/share/misc/config.sub config.sub || true
-    ./configure \
-        --prefix="${PWD}/install_out" \
-        --enable-static \
-        --disable-shared \
-        CFLAGS="-fPIC -O2" \
-        CXXFLAGS="-fPIC -O2"
-    make -j"${JOBS}"
-    make install
-    rm -rf "${REPO_ROOT}/3rdparty/mimetic"
-    mkdir -p "${REPO_ROOT}/3rdparty/mimetic/include" "${REPO_ROOT}/3rdparty/mimetic/lib"
-    cp -r install_out/include/mimetic "${REPO_ROOT}/3rdparty/mimetic/include/"
-    cp -a install_out/lib/*.a "${REPO_ROOT}/3rdparty/mimetic/lib/"
-)
-touch 3rdparty/mimetic

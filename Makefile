@@ -91,7 +91,6 @@ ifeq ($(UNAME),Darwin)
 else
 	cp -P 3rdparty/libcharsetdetect/lib/libcharsetdetect.so* build/ 2>/dev/null || true
 	cp -P 3rdparty/wv2/lib/libwv2.so* build/ 2>/dev/null || true
-	cp -P 3rdparty/mimetic/lib/libmimetic.so* build/ 2>/dev/null || true
 	cp -P 3rdparty/htmlcxx/lib/libhtmlcxx.so* build/ 2>/dev/null || true
 	$(STRIP) build/*.so* 2>/dev/null || true
 	echo 'LD_LIBRARY_PATH=.:$$LD_LIBRARY_PATH ./doctotext "$$@"' > build/doctotext.sh

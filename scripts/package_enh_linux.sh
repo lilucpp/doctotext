@@ -65,7 +65,6 @@ strip "${STAGE_DIR}/doctotext-enh" 2>/dev/null || true
 # Copy core libdoctotext and any bundled third-party shared libraries
 cp -P "${CORE_BUILD_DIR}"/libdoctotext.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 cp -P "${CORE_BUILD_DIR}"/libwv2.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
-cp -P "${CORE_BUILD_DIR}"/libmimetic.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 cp -P "${CORE_BUILD_DIR}"/libhtmlcxx.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 cp -P "${CORE_BUILD_DIR}"/libcharsetdetect.so* "${STAGE_DIR}/lib/" 2>/dev/null || true
 

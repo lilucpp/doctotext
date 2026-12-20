@@ -45,6 +45,7 @@
 #include "metadata.h"
 #include "misc.h"
 #include <iostream>
+#include <sstream>
 #include "charsetdetect.h"
 
 using namespace htmlcxx::HTML;
@@ -53,6 +54,8 @@ class DocToTextSaxParser : public ParserSax
 {
 	private:
 		std::vector<Link>& m_links;
+		std::vector<std::string>& m_ole_data_hrefs;
+		std::vector<std::string> m_raw_ole_data_hrefs;
 		std::string& m_text;
 		std::string& m_html_content;
 		const FormattingStyle& m_formatting;
@@ -214,6 +217,8 @@ class DocToTextSaxParser : public ParserSax
 
 		void convertToUtf8(std::string& text)
 		{
+			if (text.empty())
+				return;
 			if (!m_skip_decoding)
 			{
 				if (m_converter)
@@ -594,6 +599,39 @@ class DocToTextSaxParser : public ParserSax
 					addTextToCurrBlock(title.second + "\n");
 				}
 			}
+			else if (strcasecmp(node.tagName().c_str(), "link") == 0)
+			{
+				node.parseAttributes();
+				std::pair<bool, std::string> rel = node.attribute("rel");
+				std::pair<bool, std::string> href = node.attribute("href");
+				if (href.first && !href.second.empty())
+				{
+					bool is_ole_link = false;
+					if (rel.first && !rel.second.empty())
+					{
+						std::string rel_low = rel.second;
+						std::transform(rel_low.begin(), rel_low.end(), rel_low.begin(), ::tolower);
+						std::istringstream iss(rel_low);
+						std::string tok;
+						while (iss >> tok)
+						{
+							if (tok == "ole-object-data" || tok == "ole_object_data")
+							{
+								is_ole_link = true;
+								break;
+							}
+						}
+					}
+					if (!is_ole_link && href.second.size() >= 4)
+					{
+						std::string tail = href.second.substr(href.second.size() - 4);
+						std::transform(tail.begin(), tail.end(), tail.begin(), ::tolower);
+						is_ole_link = (tail == ".mso");
+					}
+					if (is_ole_link)
+						m_raw_ole_data_hrefs.push_back(href.second);
+				}
+			}
 			else if (strcasecmp(node.tagName().c_str(), "table") == 0)
 			{
 				m_in_list = false;
@@ -679,6 +717,17 @@ class DocToTextSaxParser : public ParserSax
 
 		virtual void endParsing()
 		{
+			if (!m_raw_ole_data_hrefs.empty())
+			{
+				ensureCharsetDetected();
+				for (size_t i = 0; i < m_raw_ole_data_hrefs.size(); ++i)
+				{
+					std::string href = m_raw_ole_data_hrefs[i];
+					convertToUtf8(href);
+					if (!href.empty())
+						m_ole_data_hrefs.push_back(href);
+				}
+			}
 			decodeSpecialLinkBlocks(m_text, m_links, m_log_stream);
 			if (m_decoded_buffer)
 				delete[] m_decoded_buffer;
@@ -721,9 +770,9 @@ class DocToTextSaxParser : public ParserSax
 		}
 
 	public:
-		DocToTextSaxParser(std::string& html_content, std::string& text, const FormattingStyle& formatting, std::ostream& log_stream, std::vector<Link>& links, bool verbose_logging, bool skip_decoding)
+		DocToTextSaxParser(std::string& html_content, std::string& text, const FormattingStyle& formatting, std::ostream& log_stream, std::vector<Link>& links, std::vector<std::string>& ole_data_hrefs, bool verbose_logging, bool skip_decoding)
 			: m_text(text), m_formatting(formatting), m_in_title(false), m_in_style(false), m_in_link(false), m_converter(NULL), m_decoded_buffer(NULL),
-			  m_first_in_seg(false), m_in_script(false), m_in_list(false), m_log_stream(log_stream), m_links(links), m_decoded_buffer_size(0),
+			  m_first_in_seg(false), m_in_script(false), m_in_list(false), m_log_stream(log_stream), m_links(links), m_ole_data_hrefs(ole_data_hrefs), m_decoded_buffer_size(0),
 			  m_curr_html_container(NULL), m_curr_text_block(&m_text), m_in_table(false), m_turn_off_ul_enumeration(false), m_turn_off_ol_enumeration(false),
 			  m_html_content(html_content), m_verbose_logging(verbose_logging), m_skip_decoding(skip_decoding)
 		{
@@ -804,6 +853,7 @@ struct HTMLParser::Implementation
 	std::ostream* m_log_stream;
 	DataStream* m_data_stream;
 	std::vector<Link> m_links;
+	std::vector<std::string> m_ole_data_hrefs;
 };
 
 HTMLParser::HTMLParser(const std::string& file_name)
@@ -1150,9 +1200,16 @@ void HTMLParser::getLinks(std::vector<Link>& links)
 	links = impl->m_links;
 }
 
+void HTMLParser::getOleDataHrefs(std::vector<std::string>& hrefs) const
+{
+	hrefs = impl->m_ole_data_hrefs;
+}
+
 std::string HTMLParser::plainText(const FormattingStyle& formatting)
 {
 	impl->m_error = false;
+	impl->m_links.clear();
+	impl->m_ole_data_hrefs.clear();
 	if (!impl->m_data_stream->open())
 	{
 		*impl->m_log_stream << "Error opening file " << impl->m_file_name << ".\n";
@@ -1170,7 +1227,7 @@ std::string HTMLParser::plainText(const FormattingStyle& formatting)
 	}
 	impl->m_data_stream->close();
 	std::string text;
-	DocToTextSaxParser parser(content, text, formatting, *impl->m_log_stream, impl->m_links, impl->m_verbose_logging, impl->m_skip_decoding);
+	DocToTextSaxParser parser(content, text, formatting, *impl->m_log_stream, impl->m_links, impl->m_ole_data_hrefs, impl->m_verbose_logging, impl->m_skip_decoding);
 	parser.parse(content);
 	return text;
 }

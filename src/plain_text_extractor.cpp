@@ -35,9 +35,11 @@
 #include "plain_text_extractor.h"
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include "doc_parser.h"
 #include "embedded_object_extractor.h"
 #include "eml_parser.h"
@@ -75,6 +77,230 @@
 
 using namespace doctotext;
 
+namespace
+{
+	std::string toLowerAsciiStr(std::string s)
+	{
+		for (size_t i = 0; i < s.size(); ++i)
+		{
+			unsigned char c = static_cast<unsigned char>(s[i]);
+			if (c >= 'A' && c <= 'Z')
+				s[i] = static_cast<char>(c - 'A' + 'a');
+		}
+		return s;
+	}
+
+	bool endsWithIgnoreCase(const std::string& s, const std::string& suffix)
+	{
+		if (s.size() < suffix.size())
+			return false;
+		return toLowerAsciiStr(s.substr(s.size() - suffix.size())) == toLowerAsciiStr(suffix);
+	}
+
+	int hexDigitValue(char c)
+	{
+		if (c >= '0' && c <= '9')
+			return c - '0';
+		if (c >= 'a' && c <= 'f')
+			return c - 'a' + 10;
+		if (c >= 'A' && c <= 'F')
+			return c - 'A' + 10;
+		return -1;
+	}
+
+	bool percentDecodeRelativePath(const std::string& raw, std::string& out)
+	{
+		out.clear();
+		out.reserve(raw.size());
+		for (size_t i = 0; i < raw.size(); ++i)
+		{
+			char ch = raw[i];
+			if (ch == '\0')
+				return false;
+			if (ch == '%' && i + 2 < raw.size())
+			{
+				int hi = hexDigitValue(raw[i + 1]);
+				int lo = hexDigitValue(raw[i + 2]);
+				if (hi >= 0 && lo >= 0)
+				{
+					unsigned char decoded = static_cast<unsigned char>((hi << 4) | lo);
+					if (decoded == 0)
+						return false;
+					out.push_back(static_cast<char>(decoded));
+					i += 2;
+					continue;
+				}
+			}
+			out.push_back(ch);
+		}
+		return true;
+	}
+
+	bool hasSchemeOrDrivePrefix(const std::string& p)
+	{
+		if (p.empty())
+			return false;
+		if (p[0] == '/' || p[0] == '\\')
+			return true;
+		if (p.find("://") != std::string::npos)
+			return true;
+		size_t first_sep = p.find_first_of("/\\");
+		std::string first_seg = (first_sep == std::string::npos) ? p : p.substr(0, first_sep);
+		if (first_seg.find(':') != std::string::npos)
+			return true;
+		return false;
+	}
+
+	bool resolveSafeCompanionPath(const std::string& base_file_path,
+	                              const std::string& raw_href,
+	                              std::string& out_norm_rel,
+	                              std::string& out_full_path)
+	{
+		out_norm_rel.clear();
+		out_full_path.clear();
+		if (base_file_path.empty() || raw_href.empty())
+			return false;
+
+		std::string trimmed = raw_href;
+		size_t ws_first = trimmed.find_first_not_of(" \t\r\n");
+		if (ws_first == std::string::npos)
+			return false;
+		size_t ws_last = trimmed.find_last_not_of(" \t\r\n");
+		trimmed = trimmed.substr(ws_first, ws_last - ws_first + 1);
+		size_t q_or_h = trimmed.find_first_of("?#");
+		if (q_or_h != std::string::npos)
+			trimmed.resize(q_or_h);
+		if (trimmed.empty() || hasSchemeOrDrivePrefix(trimmed))
+			return false;
+
+		std::string decoded;
+		if (!percentDecodeRelativePath(trimmed, decoded))
+			return false;
+		if (decoded.empty() || hasSchemeOrDrivePrefix(decoded))
+			return false;
+
+		std::vector<std::string> parts;
+		size_t start = 0;
+		while (start <= decoded.size())
+		{
+			size_t sep = decoded.find_first_of("/\\", start);
+			std::string seg = (sep == std::string::npos)
+				? decoded.substr(start)
+				: decoded.substr(start, sep - start);
+			if (seg == "..")
+				return false;
+			if (!seg.empty() && seg != ".")
+				parts.push_back(seg);
+			if (sep == std::string::npos)
+				break;
+			start = sep + 1;
+		}
+		if (parts.empty())
+			return false;
+
+		for (size_t i = 0; i < parts.size(); ++i)
+		{
+			if (i > 0)
+				out_norm_rel.push_back('/');
+			out_norm_rel += parts[i];
+		}
+
+		size_t last_slash = base_file_path.find_last_of("/\\");
+		std::string parent_dir = (last_slash == std::string::npos)
+			? std::string()
+			: base_file_path.substr(0, last_slash + 1);
+		out_full_path = parent_dir + out_norm_rel;
+		return true;
+	}
+
+	FILE* openBinaryFilePortable(const std::string& path)
+	{
+	#ifdef WIN32
+		auto try_wide_open = [](UINT codepage, DWORD flags, const std::string& src) -> FILE* {
+			int wlen = MultiByteToWideChar(codepage, flags, src.c_str(), -1, NULL, 0);
+			if (wlen <= 0)
+				return NULL;
+			std::vector<wchar_t> wpath(static_cast<size_t>(wlen));
+			if (MultiByteToWideChar(codepage, flags, src.c_str(), -1, &wpath[0], wlen) <= 0)
+				return NULL;
+			return _wfopen(&wpath[0], L"rb");
+		};
+		if (FILE* wf = try_wide_open(CP_UTF8, MB_ERR_INVALID_CHARS, path))
+			return wf;
+		if (FILE* af = try_wide_open(CP_ACP, 0, path))
+			return af;
+		return NULL;
+	#else
+		return fopen(path.c_str(), "rb");
+	#endif
+	}
+
+	bool readBoundedBinaryFile(const std::string& path, size_t max_bytes, std::string& out_data)
+	{
+		out_data.clear();
+		FILE* f = openBinaryFilePortable(path);
+		if (!f)
+			return false;
+
+		const size_t kChunk = 16384;
+		char buf[kChunk];
+		bool exceeded = false;
+		while (true)
+		{
+			size_t n = fread(buf, 1, sizeof(buf), f);
+			if (n == 0)
+				break;
+			if (out_data.size() + n > max_bytes)
+			{
+				exceeded = true;
+				break;
+			}
+			out_data.append(buf, n);
+		}
+		bool io_err = (ferror(f) != 0);
+		fclose(f);
+		if (exceeded || io_err || out_data.empty())
+		{
+			out_data.clear();
+			return false;
+		}
+		return true;
+	}
+
+	bool readFileHeaderPrefix(const std::string& path, char* out_buf, size_t buf_cap, size_t& out_len)
+	{
+		out_len = 0;
+		FILE* f = openBinaryFilePortable(path);
+		if (!f)
+			return false;
+		out_len = fread(out_buf, 1, buf_cap, f);
+		fclose(f);
+		return out_len > 0;
+	}
+
+	bool looksLikeMimeStart(const char* data, size_t len)
+	{
+		if (!data || len < 16)
+			return false;
+		size_t check_len = std::min<size_t>(len, 512);
+		std::string head(data, check_len);
+		std::string low = toLowerAsciiStr(head);
+		return low.compare(0, 13, "mime-version:") == 0 ||
+		       low.compare(0, 5, "from:") == 0 ||
+		       low.find("\nmime-version:") != std::string::npos ||
+		       (low.compare(0, 13, "content-type:") == 0 && low.find("multipart/") != std::string::npos);
+	}
+
+	void appendEmbeddedSeparator(std::string& dst, const std::string& src)
+	{
+		if (src.empty())
+			return;
+		if (!dst.empty() && dst.back() != '\n')
+			dst.push_back('\n');
+		dst += src;
+	}
+}
+
 struct PlainTextExtractor::Implementation
 {
 	ParserType m_parser_type;
@@ -96,6 +322,7 @@ struct PlainTextExtractor::Implementation
 	std::string m_password;
 	PasswordCallback m_password_callback;
 	void* m_password_user_data;
+	std::string m_source_path_hint;
 	PlainTextExtractor* m_interf;
 	ODFOOXMLParser* m_probed_odfooxml;
 
@@ -797,7 +1024,7 @@ struct PlainTextExtractor::Implementation
 		return ppt.error();
 	}
 
-	bool parseHTML(HTMLParser& html, std::string& text)
+	bool parseHTML(HTMLParser& html, std::string& text, const std::string& active_source_path)
 	{
 		if (m_verbose_logging)
 			html.setVerboseLogging(true);
@@ -807,6 +1034,47 @@ struct PlainTextExtractor::Implementation
 		text = html.plainText(m_formatting_style);
 		m_links.clear();
 		html.getLinks(m_links);
+		if (!html.error() && m_formatting_style.parse_embedded_files && !active_source_path.empty())
+		{
+			std::vector<std::string> ole_hrefs;
+			html.getOleDataHrefs(ole_hrefs);
+			if (!ole_hrefs.empty())
+			{
+				EmbeddedExtractionContext ctx = buildEmbeddedContext();
+				EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
+				EmbeddedExtractionContext& active_ctx = tls_scope.context();
+				if (active_ctx.depth < active_ctx.max_depth)
+				{
+					std::set<std::string> seen_rels;
+					for (size_t i = 0; i < ole_hrefs.size() && active_ctx.extracted_count < active_ctx.max_count; ++i)
+					{
+						std::string norm_rel;
+						std::string full_path;
+						if (!resolveSafeCompanionPath(active_source_path, ole_hrefs[i], norm_rel, full_path))
+						{
+							if (m_verbose_logging)
+								*m_log_stream << "Skipping unsafe companion OLE path: " << ole_hrefs[i] << "\n";
+							continue;
+						}
+						if (!seen_rels.insert(norm_rel).second)
+							continue;
+						std::string mso_bytes;
+						if (!readBoundedBinaryFile(full_path, active_ctx.max_bytes, mso_bytes))
+							continue;
+						std::string mso_text;
+						if (extractFromMsoBuffer(
+								reinterpret_cast<const unsigned char*>(mso_bytes.data()),
+								mso_bytes.size(),
+								norm_rel,
+								active_ctx,
+								mso_text))
+						{
+							appendEmbeddedSeparator(text, mso_text);
+						}
+					}
+				}
+			}
+		}
 		return html.error();
 	}
 
@@ -885,6 +1153,56 @@ struct PlainTextExtractor::Implementation
 		eml.getLinks(m_links);
 		std::vector<Attachment> eml_attachments;
 		eml.getAttachments(eml_attachments);
+		if (!eml.error() && m_formatting_style.parse_embedded_files && !eml_attachments.empty())
+		{
+			EmbeddedExtractionContext ctx = buildEmbeddedContext();
+			EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
+			EmbeddedExtractionContext& active_ctx = tls_scope.context();
+			if (active_ctx.depth < active_ctx.max_depth)
+			{
+				for (size_t i = 0; i < eml_attachments.size() && active_ctx.extracted_count < active_ctx.max_count; ++i)
+				{
+					const Attachment& att = eml_attachments[i];
+					const char* raw_buf = att.binaryContent();
+					size_t bsize = att.binaryContentSize();
+					if (!raw_buf || bsize == 0 || bsize > active_ctx.max_bytes)
+						continue;
+					std::string fname = att.filename() ? att.filename() : "";
+					std::string ctype = att.hasField("Content-Type")
+						? toLowerAsciiStr(att.getField("Content-Type").getString())
+						: "";
+					std::string cdisp = att.hasField("Content-Disposition")
+						? toLowerAsciiStr(att.getField("Content-Disposition").getString())
+						: "";
+					size_t semi = cdisp.find(';');
+					std::string disp_type = (semi == std::string::npos) ? cdisp : cdisp.substr(0, semi);
+					size_t disp_start = disp_type.find_first_not_of(" \t\r\n");
+					disp_type = (disp_start == std::string::npos) ? std::string() : disp_type.substr(disp_start);
+					size_t disp_end = disp_type.find_last_not_of(" \t\r\n");
+					if (disp_end != std::string::npos)
+						disp_type.resize(disp_end + 1);
+					if (endsWithIgnoreCase(fname, ".thmx") || ctype.find("officetheme") != std::string::npos)
+						continue;
+					const unsigned char* bytes = reinterpret_cast<const unsigned char*>(raw_buf);
+					bool is_mso = endsWithIgnoreCase(fname, ".mso") ||
+					              ctype.find("application/x-mso") != std::string::npos ||
+					              ctype.find("application/mso") != std::string::npos ||
+					              (bsize >= 10 && std::memcmp(bytes, "ActiveMime", 10) == 0);
+					bool is_explicit_attachment = (disp_type == "attachment");
+					std::string att_text;
+					if (is_mso)
+					{
+						if (extractFromMsoBuffer(bytes, bsize, fname, active_ctx, att_text))
+							appendEmbeddedSeparator(text, att_text);
+					}
+					else if (!is_explicit_attachment)
+					{
+						if (extractFromEmbeddedContainerBuffer(bytes, bsize, fname, active_ctx, att_text))
+							appendEmbeddedSeparator(text, att_text);
+					}
+				}
+			}
+		}
 		//try to get additional metadata
 		for (size_t i = 0; i < eml_attachments.size(); ++i)
 		{
@@ -1259,6 +1577,11 @@ void PlainTextExtractor::setPasswordCallback(PasswordCallback callback, void* us
 	impl->m_password_user_data = user_data;
 }
 
+void PlainTextExtractor::setSourcePathHint(const std::string& path)
+{
+	impl->m_source_path_hint = path;
+}
+
 bool PlainTextExtractor::probeFile(const std::string& file_name, ParserType& parser_type, bool& is_encrypted)
 {
 	parser_type = PARSER_AUTO;
@@ -1363,7 +1686,7 @@ PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(con
 		parser_type = PARSER_PDF;
 	else if (ext == "txt" || ext == "text")
 		parser_type = PARSER_TXT;
-	else if (ext == "eml")
+	else if (ext == "eml" || ext == "mhtml" || ext == "mht")
 		parser_type = PARSER_EML;
 	else if (ext == "fodp" || ext == "fodt" || ext == "fods" || ext == "fodg")
 		parser_type = PARSER_ODFXML;
@@ -1767,7 +2090,29 @@ bool PlainTextExtractor::processFile(const std::string& file_name, std::string& 
 	if (parser_type == PARSER_AUTO)
 	{
 		if (!impl->detectByContent(&file_name, NULL, 0, parser_type, &probed_ooxml))
+		{
+			char hdr[16];
+			size_t hdr_len = 0;
+			bool has_active_mime = readFileHeaderPrefix(file_name, hdr, sizeof(hdr), hdr_len) &&
+			                       hdr_len >= 16 && std::memcmp(hdr, "ActiveMime", 10) == 0;
+			if (endsWithIgnoreCase(file_name, ".mso") || has_active_mime)
+			{
+				EmbeddedExtractionContext ctx = impl->buildEmbeddedContext();
+				EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
+				std::string mso_bytes;
+				if (readBoundedBinaryFile(file_name, tls_scope.context().max_bytes, mso_bytes))
+				{
+					text.clear();
+					return extractFromMsoBuffer(
+						reinterpret_cast<const unsigned char*>(mso_bytes.data()),
+						mso_bytes.size(),
+						file_name,
+						tls_scope.context(),
+						text);
+				}
+			}
 			return false;
+		}
 	}
 	else
 		fallback = true;
@@ -1804,7 +2149,24 @@ bool PlainTextExtractor::processFile(const char* buffer, size_t size, std::strin
 	if (parser_type == PARSER_AUTO)
 	{
 		if (!impl->detectByContent(NULL, buffer, size, parser_type, &probed_ooxml))
+		{
+			bool looks_like_mso_buf = buffer &&
+				((size >= 16 && std::memcmp(buffer, "ActiveMime", 10) == 0) ||
+				 (size >= 8 && std::memcmp(buffer, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8) == 0));
+			if (looks_like_mso_buf)
+			{
+				EmbeddedExtractionContext ctx = impl->buildEmbeddedContext();
+				EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
+				text.clear();
+				return extractFromMsoBuffer(
+					reinterpret_cast<const unsigned char*>(buffer),
+					size,
+					"buffer.mso",
+					tls_scope.context(),
+					text);
+			}
 			return false;
+		}
 	}
 	else
 		fallback = true;
@@ -1849,8 +2211,27 @@ bool PlainTextExtractor::Implementation::runSingleParser(ParserType parser_type,
 		}
 		case PARSER_HTML:
 		{
+			char hdr[512];
+			size_t hdr_len = 0;
+			bool maybe_mime = false;
+			if (buffer)
+			{
+				maybe_mime = looksLikeMimeStart(buffer, size);
+			}
+			else if (file_name && !file_name->empty())
+			{
+				if (readFileHeaderPrefix(*file_name, hdr, sizeof(hdr), hdr_len))
+					maybe_mime = looksLikeMimeStart(hdr, hdr_len);
+			}
+			if (maybe_mime)
+			{
+				std::unique_ptr<EMLParser> eml_probe = makeProbeParser<EMLParser>(file_name, buffer, size);
+				if (eml_probe->isEML())
+					return parseEML(*eml_probe, text);
+			}
 			std::unique_ptr<HTMLParser> html = makeProbeParser<HTMLParser>(file_name, buffer, size);
-			return parseHTML(*html, text);
+			std::string active_path = (file_name && !file_name->empty()) ? *file_name : m_source_path_hint;
+			return parseHTML(*html, text, active_path);
 		}
 		case PARSER_IWORK:
 		{

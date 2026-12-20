@@ -147,6 +147,13 @@ namespace doctotext
 	                        size_t size,
 	                        EmbeddedExtractionContext& ctx,
 	                        std::string& out_text);
+
+	/// Parses a Microsoft Office `.mso` container (OLE2 + 4B-length-prefixed zlib streams or ActiveMime) and extracts text.
+	bool extractFromMsoBuffer(const unsigned char* data,
+	                          size_t size,
+	                          const std::string& hint_name,
+	                          EmbeddedExtractionContext& ctx,
+	                          std::string& out_text);
 }
 
 #endif
