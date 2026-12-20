@@ -393,7 +393,8 @@ struct PPTParser::Implementation
 					U32 uncomp_len = getU32LittleEndian(raw.begin());
 					const unsigned char* comp_src = raw.data() + 4;
 					const size_t comp_len = (size_t)(len - 4);
-					if (uncomp_len > 0 && uncomp_len <= doctotext::kMaxEmbedBytes)
+					const bool valid_len_hint = (uncomp_len > 0 && uncomp_len <= doctotext::kMaxEmbedBytes);
+					if (valid_len_hint || doctotext::looksLikeZlibHeader(comp_src, comp_len))
 					{
 						struct ZStreamGuard
 						{
@@ -406,7 +407,12 @@ struct PPTParser::Implementation
 						if (inflateInit(&guard.zs) == Z_OK)
 						{
 							guard.active = true;
-							const size_t init_cap = (uncomp_len < doctotext::kMaxEmbedBytes) ? ((size_t)uncomp_len + 1) : (size_t)uncomp_len;
+							const size_t fallback_cap = (comp_len <= (doctotext::kMaxEmbedBytes - 64) / 4)
+							                                ? (comp_len * 4 + 64)
+							                                : doctotext::kMaxEmbedBytes;
+							const size_t init_cap = valid_len_hint
+							                            ? ((uncomp_len < doctotext::kMaxEmbedBytes) ? ((size_t)uncomp_len + 1) : (size_t)uncomp_len)
+							                            : fallback_cap;
 							ole_buf.resize(init_cap);
 							guard.zs.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(comp_src));
 							guard.zs.avail_in = static_cast<uInt>(comp_len);
@@ -426,7 +432,7 @@ struct PPTParser::Implementation
 										ok = (probe_ret == Z_STREAM_END && guard.zs.avail_out == 1) ||
 										     ((probe_ret == Z_OK || probe_ret == Z_BUF_ERROR) &&
 										      guard.zs.avail_in == 0 && guard.zs.avail_out == 1 &&
-										      (has_sync_trailer || guard.zs.total_out == uncomp_len));
+										      (has_sync_trailer || (valid_len_hint && guard.zs.total_out == uncomp_len)));
 										break;
 									}
 									size_t next_sz = (ole_buf.size() > doctotext::kMaxEmbedBytes / 2)
@@ -444,7 +450,7 @@ struct PPTParser::Implementation
 								}
 								// MS-PPT ExOleObjStgCompressedAtom flushes with Z_SYNC_FLUSH (00 00 FF FF) without Z_FINISH.
 								if ((ret == Z_OK || ret == Z_BUF_ERROR) && guard.zs.avail_in == 0 && guard.zs.avail_out > 0 &&
-								    guard.zs.total_out > 0 && (has_sync_trailer || guard.zs.total_out == uncomp_len))
+								    guard.zs.total_out > 0 && (has_sync_trailer || (valid_len_hint && guard.zs.total_out == uncomp_len)))
 								{
 									ok = true;
 									break;

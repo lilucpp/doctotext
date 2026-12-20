@@ -166,16 +166,6 @@ namespace
 		return false;
 	}
 
-	bool looksLikeZlibHeader(const unsigned char* p, size_t len)
-	{
-		if (!p || len < 2)
-			return false;
-		if ((p[0] & 0x0Fu) != 0x08u || (p[0] >> 4u) > 7u)
-			return false;
-		unsigned int hdr = (static_cast<unsigned int>(p[0]) << 8u) | static_cast<unsigned int>(p[1]);
-		return (hdr % 31u) == 0u;
-	}
-
 	bool inflateZlibBounded(const unsigned char* src,
 	                        size_t src_len,
 	                        size_t max_out_bytes,
@@ -507,6 +497,16 @@ bool parseOle10Native(const unsigned char* data,
 		}
 	}
 	return false;
+}
+
+bool looksLikeZlibHeader(const unsigned char* p, size_t len)
+{
+	if (!p || len < 2)
+		return false;
+	if ((p[0] & 0x0Fu) != 0x08u || (p[0] >> 4u) > 7u)
+		return false;
+	unsigned int hdr = (static_cast<unsigned int>(p[0]) << 8u) | static_cast<unsigned int>(p[1]);
+	return (hdr % 31u) == 0u;
 }
 
 bool readOLEStreamBytes(ThreadSafeOLEStorage& storage,

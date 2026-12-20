@@ -970,6 +970,28 @@ static int test_step6_ppt_exoleobjstg()
 		sync_payload.append(reinterpret_cast<const char*>(sbuf.data()), (size_t)dz.total_out);
 	}
 
+	// Embedded OLE 2c (Yozo .eip variant): valid zlib stream with bogus uncompressed_size = 0x10FFFFFF (> 64MB)
+	OleSpecNode ole2_bogus;
+	ole2_bogus.name = "Root Entry"; ole2_bogus.is_storage = true;
+	ole2_bogus.children.push_back({"\x01Ole10Native", false,
+		make_ole10_native_stream("bogus.rtf", "bogus.rtf", "{\\rtf1 PPT_BOGUS_LEN_EXOLE_OK}"), {}});
+	std::string ole2_bogus_bytes = build_ole2_from_tree(ole2_bogus);
+	std::string bogus_len_payload;
+	push_u32_le(bogus_len_payload, 0x10FFFFFFu);
+	{
+		uLongf b_bound = compressBound((uLong)ole2_bogus_bytes.size());
+		std::vector<unsigned char> b_buf(b_bound);
+		uLongf b_len = b_bound;
+		if (compress2(b_buf.data(), &b_len,
+		              reinterpret_cast<const Bytef*>(ole2_bogus_bytes.data()), (uLong)ole2_bogus_bytes.size(),
+		              Z_DEFAULT_COMPRESSION) != Z_OK)
+		{
+			std::cerr << "FAIL: Step6 bogus-len test compress2 failed\n";
+			return 1;
+		}
+		bogus_len_payload.append(reinterpret_cast<const char*>(b_buf.data()), (size_t)b_len);
+	}
+
 	// Embedded OLE 3 (boundary bomb): fake uncompressed_size = 0x7FFFFFFF -> must safely reject
 	std::string bomb_payload;
 	push_u32_le(bomb_payload, 0x7FFFFFFFu);
@@ -984,6 +1006,8 @@ static int test_step6_ppt_exoleobjstg()
 	push_ppt_rec(ppt_stream, 0x0010, 0x1011, comp_payload);
 	// Z_SYNC_FLUSH ExOleObjStg (0x1011, rec_inst=1 -> ver_inst=0x0010)
 	push_ppt_rec(ppt_stream, 0x0010, 0x1011, sync_payload);
+	// Bogus uncomp_len + valid zlib ExOleObjStg (0x1011, rec_inst=1)
+	push_ppt_rec(ppt_stream, 0x0010, 0x1011, bogus_len_payload);
 	// Zlib bomb ExOleObjStg (0x1011, rec_inst=1)
 	push_ppt_rec(ppt_stream, 0x0010, 0x1011, bomb_payload);
 	// Trailing slide text after ExOleObjStg (verifies stream cursor stayed aligned!)
@@ -1001,6 +1025,7 @@ static int test_step6_ppt_exoleobjstg()
 	    txt_on.find("PPT_RAW_EXOLE_OK") == std::string::npos ||
 	    txt_on.find("PPT_ZLIB_EXOLE_OK") == std::string::npos ||
 	    txt_on.find("PPT_ZSYNC_EXOLE_OK") == std::string::npos ||
+	    txt_on.find("PPT_BOGUS_LEN_EXOLE_OK") == std::string::npos ||
 	    txt_on.find("AFTER_EXOLE_PPT_TEXT") == std::string::npos)
 	{
 		std::cerr << "FAIL: Step6 PPT ExOleObjStg extraction mismatch:\n" << txt_on << "\n";
@@ -1014,7 +1039,8 @@ static int test_step6_ppt_exoleobjstg()
 	    txt_off.find("AFTER_EXOLE_PPT_TEXT") == std::string::npos ||
 	    txt_off.find("PPT_RAW_EXOLE_OK") != std::string::npos ||
 	    txt_off.find("PPT_ZLIB_EXOLE_OK") != std::string::npos ||
-	    txt_off.find("PPT_ZSYNC_EXOLE_OK") != std::string::npos)
+	    txt_off.find("PPT_ZSYNC_EXOLE_OK") != std::string::npos ||
+	    txt_off.find("PPT_BOGUS_LEN_EXOLE_OK") != std::string::npos)
 	{
 		std::cerr << "FAIL: Step6 PPT parse_embedded=false did not skip ExOleObjStg:\n" << txt_off << "\n";
 		return 1;

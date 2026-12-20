@@ -98,6 +98,9 @@ namespace doctotext
 	                      std::string& out_name,
 	                      std::vector<unsigned char>& out_payload);
 
+	/// Checks if a buffer starts with a valid RFC 1950 zlib header.
+	bool looksLikeZlibHeader(const unsigned char* p, size_t len);
+
 	/// Reads up to `max_bytes` from a named stream in the current directory of `storage`.
 	bool readOLEStreamBytes(ThreadSafeOLEStorage& storage,
 	                        const std::string& stream_name,
