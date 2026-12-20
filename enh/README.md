@@ -26,7 +26,7 @@ enh/
 
 ### 核心特性
 - **默认直出拼入正文**：同时启用文档内嵌对象解析与图片 OCR，并将识别文本直接融入正文输出（可选 `--ocr-tag` 加 `[图片文字: ...]` 标签，`--no-ocr` 彻底关闭 OCR）。
-- **多格式图片支持**：`JPG / JPEG / PNG / BMP / WebP / TIFF`（支持 OpenCV >= 4.9 多页 TIFF）、`GIF`（支持单帧与多帧动画关键帧抽取 + 跨帧行文本去重）、`PNM / PPM / PGM / PBM` 等。
+- **多格式图片支持**：`JPG / JPEG / JFIF / PNG / BMP / 无头 DIB / WebP / TIFF`（支持多页 TIFF）、`GIF`（支持单帧与多帧动画关键帧抽取 + 跨帧行文本去重）、`JP2 / J2K / JPX / JPC`（JPEG 2000）、`FITS (.fit/.fits)`、`Alias PIX (.pix)` 及 `PNM / PPM / PGM / PBM`。
 - **版面阅读顺序优化**：
   - 支持双栏/三栏文档 XY-Cut 阅读顺序重排（支持剥离跨栏标题/横幅/居中页码后自动分栏），避免左右栏文字混拼在同一行；
   - 多行表格场景下，同排宽间距单元格自动以 `\t` 分隔，单行宽松句式保持空格拼接；
@@ -90,7 +90,7 @@ cmake --build enh/build_test -j4
 | `--ocr-auto-rotate` / `--no-ocr-auto-rotate` | 开启 | 开关全 360° 增强旋转检测（竖框 90°/270° 先验 + Top-3 置信度门控 180° 纠偏，默认开启） |
 | `--ocr-card` | 关闭 | 开启卡证/票据专项模式（高清大图>=1500px自适应放大检测、禁用双栏劈分阅读序、`[签章]`/`[照片区]` 隔离、双语副标折叠及上下键值配对显示） |
 | `--ocr-tag` | 关闭 | 用 `[图片文字: ...]` 标记包裹识别出的图片内容 |
-| `--ocr-opt=[KEY=VALUE]` | — | 透传后端微调参数（如 `det_db_thresh=0.25`、`unclip_ratio=1.6`、`auto_rotate=1`、`card=1`） |
+| `--ocr-opt=[KEY=VALUE]` | — | 透传后端微调参数（如 `det_db_thresh=0.25`、`unclip_ratio=1.6`、`auto_rotate=0`、`card=1`） |
 
 ---
 
