@@ -478,9 +478,9 @@ static int test_step1_unified_switch_pdf()
 
 static int test_step2_limits_isolation_and_threads()
 {
-	// 1. Depth limit (max_depth = 4): build 6-level nested PDF chain (L0 -> L1 -> L2 -> L3 -> L4 -> L5)
-	std::string nested = make_pdf_with_attachments("LEVEL_5_SHOULD_STOP", std::vector<std::pair<std::string, std::string> >());
-	for (int lv = 4; lv >= 1; --lv)
+	// 1. Depth limit (max_depth = 10): build 12-level nested PDF chain (L0 -> L1 -> ... -> L10 -> L11)
+	std::string nested = make_pdf_with_attachments("LEVEL_11_SHOULD_STOP", std::vector<std::pair<std::string, std::string> >());
+	for (int lv = 10; lv >= 1; --lv)
 	{
 		std::vector<std::pair<std::string, std::string> > atts;
 		atts.push_back(std::make_pair("inner.pdf", nested));
@@ -500,12 +500,11 @@ static int test_step2_limits_isolation_and_threads()
 		}
 		if (text.find("LEVEL_0_ROOT") == std::string::npos ||
 		    text.find("LEVEL_1_MARKER") == std::string::npos ||
-		    text.find("LEVEL_2_MARKER") == std::string::npos ||
-		    text.find("LEVEL_3_MARKER") == std::string::npos ||
 		    text.find("LEVEL_4_MARKER") == std::string::npos ||
-		    text.find("LEVEL_5_SHOULD_STOP") != std::string::npos)
+		    text.find("LEVEL_10_MARKER") == std::string::npos ||
+		    text.find("LEVEL_11_SHOULD_STOP") != std::string::npos)
 		{
-			std::cerr << "FAIL: Step2 max_depth=4 guard mismatch, extracted:\n" << text << "\n";
+			std::cerr << "FAIL: Step2 max_depth=10 guard mismatch, extracted:\n" << text << "\n";
 			return 1;
 		}
 	}
@@ -580,8 +579,8 @@ static int test_step2_limits_isolation_and_threads()
 				doctotext::PlainTextExtractor ex;
 				std::string txt;
 				if (ex.processFile(root_pdf.data(), root_pdf.size(), txt) &&
-				    txt.find("LEVEL_4_MARKER") != std::string::npos &&
-				    txt.find("LEVEL_5_SHOULD_STOP") == std::string::npos)
+				    txt.find("LEVEL_10_MARKER") != std::string::npos &&
+				    txt.find("LEVEL_11_SHOULD_STOP") == std::string::npos)
 				{
 					ok_flags[t] = true;
 				}
@@ -599,7 +598,7 @@ static int test_step2_limits_isolation_and_threads()
 		}
 	}
 
-	std::cout << "PASS: Step 2 depth(4)/count(20) limits, archive skip, fault isolation & multithreading\n";
+	std::cout << "PASS: Step 2 depth(10)/count(20) limits, archive skip, fault isolation & multithreading\n";
 	return 0;
 }
 
@@ -3298,15 +3297,15 @@ static int test_step17_mso_mhtml_and_companion_html()
 			return 1;
 		}
 
-		// 6-level ActiveMime exceeds kMaxEmbedDepth (4) and must terminate safely without reaching inner payload
-		std::string depth6 = make_minimal_docx("ACTIVE_DEPTH6_STOPPED");
-		for (int d = 0; d < 6; ++d)
-			depth6 = wrap_active_mime(depth6);
-		std::string out_d6;
-		ex.processFile(depth6.data(), depth6.size(), out_d6);
-		if (out_d6.find("ACTIVE_DEPTH6_STOPPED") != std::string::npos)
+		// 12-level ActiveMime exceeds kMaxEmbedDepth (10) and must terminate safely without reaching inner payload
+		std::string depth12 = make_minimal_docx("ACTIVE_DEPTH12_STOPPED");
+		for (int d = 0; d < 12; ++d)
+			depth12 = wrap_active_mime(depth12);
+		std::string out_d12;
+		ex.processFile(depth12.data(), depth12.size(), out_d12);
+		if (out_d12.find("ACTIVE_DEPTH12_STOPPED") != std::string::npos)
 		{
-			std::cerr << "FAIL: Step17d 6-level ActiveMime bypassed depth limit\n";
+			std::cerr << "FAIL: Step17d 12-level ActiveMime bypassed depth limit\n";
 			return 1;
 		}
 
@@ -3463,6 +3462,87 @@ static int test_step17_mso_mhtml_and_companion_html()
 	return 0;
 }
 
+static int test_step18_deep_wps_lowercase_package()
+{
+	auto make_docx_with_ole = [](const std::string& marker, const std::string& ole_bytes) -> std::string {
+		std::string docx_xml =
+			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+			"<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+			"<w:body><w:p><w:r><w:t>" + marker + "</w:t></w:r></w:p></w:body></w:document>";
+		std::vector<std::pair<std::string, std::string> > entries;
+		entries.push_back({"[Content_Types].xml", "<Types/>"});
+		entries.push_back({"word/document.xml", docx_xml});
+		entries.push_back({"word/embeddings/oleObject1.bin", ole_bytes});
+		return build_zip_from_entries(entries);
+	};
+	auto wrap_ole_stream = [](const std::string& stream_name, const std::string& payload) -> std::string {
+		OleSpecNode root{"Root Entry", true, "", {
+			OleSpecNode{stream_name, false, payload, {}},
+			OleSpecNode{"\x03ObjInfo", false, std::string("\x00\x00\x03\x00\x00\x00", 6), {}}
+		}};
+		return build_ole2_from_tree(root);
+	};
+
+	// Build 6-layer chain using lowercase WPS stream names ("package", "contents")
+	const std::string leaf_rtf = "{\\rtf1 DEEP_L6_LEAF_SECRET_OK}";
+	std::string cur_ole = wrap_ole_stream("contents", leaf_rtf);
+	cur_ole = wrap_ole_stream("package", make_docx_with_ole("DEEP_L5_DOCX_OK", cur_ole));
+	cur_ole = wrap_ole_stream("Package", make_docx_with_ole("DEEP_L4_DOCX_OK", cur_ole));
+	cur_ole = wrap_ole_stream("package", make_docx_with_ole("DEEP_L3_DOCX_OK", cur_ole));
+	cur_ole = wrap_ole_stream("package", make_docx_with_ole("DEEP_L2_DOCX_OK", cur_ole));
+	const std::string root_docx = make_docx_with_ole("DEEP_L1_ROOT_OK", cur_ole);
+
+	doctotext::PlainTextExtractor ex;
+	std::string out;
+	if (!ex.processFile(root_docx.data(), root_docx.size(), out) ||
+	    out.find("DEEP_L1_ROOT_OK") == std::string::npos ||
+	    out.find("DEEP_L2_DOCX_OK") == std::string::npos ||
+	    out.find("DEEP_L3_DOCX_OK") == std::string::npos ||
+	    out.find("DEEP_L4_DOCX_OK") == std::string::npos ||
+	    out.find("DEEP_L5_DOCX_OK") == std::string::npos ||
+	    out.find("DEEP_L6_LEAF_SECRET_OK") == std::string::npos)
+	{
+		std::cerr << "FAIL: Step18 6-layer lowercase package/contents chain failed:\n" << out << "\n";
+		return 1;
+	}
+
+	// Verify lowercase "embeddedodf" and ignoring a non-stream storage named "package"
+	const std::string odf_inner = make_docx_with_ole("LOWER_EMBEDDEDODF_OK",
+		wrap_ole_stream("contents", "{\\rtf1 LOWER_ODF_LEAF_OK}"));
+	OleSpecNode mixed_root{"Root Entry", true, "", {
+		OleSpecNode{"package", true, "", {
+			OleSpecNode{"dummy", false, "ignored", {}}
+		}},
+		OleSpecNode{"embeddedodf", false, odf_inner, {}}
+	}};
+	const std::string mixed_ole = build_ole2_from_tree(mixed_root);
+	const std::string mixed_docx = make_docx_with_ole("MIXED_ROOT_OK", mixed_ole);
+	std::string mixed_out;
+	if (!ex.processFile(mixed_docx.data(), mixed_docx.size(), mixed_out) ||
+	    mixed_out.find("MIXED_ROOT_OK") == std::string::npos ||
+	    mixed_out.find("LOWER_EMBEDDEDODF_OK") == std::string::npos ||
+	    mixed_out.find("LOWER_ODF_LEAF_OK") == std::string::npos)
+	{
+		std::cerr << "FAIL: Step18 lowercase embeddedodf/storage guard failed:\n" << mixed_out << "\n";
+		return 1;
+	}
+
+	// parse_embedded_files=false must stop at L1
+	ex.setParseEmbeddedFiles(false);
+	std::string off_out;
+	if (!ex.processFile(root_docx.data(), root_docx.size(), off_out) ||
+	    off_out.find("DEEP_L1_ROOT_OK") == std::string::npos ||
+	    off_out.find("DEEP_L2_DOCX_OK") != std::string::npos ||
+	    off_out.find("DEEP_L6_LEAF_SECRET_OK") != std::string::npos)
+	{
+		std::cerr << "FAIL: Step18 parse_embedded_files=false leaked inner layer:\n" << off_out << "\n";
+		return 1;
+	}
+
+	std::cout << "PASS: Step 18 deep 6-layer WPS lowercase package/contents/embeddedodf extraction\n";
+	return 0;
+}
+
 int main()
 {
 	if (test_step1_unified_switch_pdf() != 0)
@@ -3496,6 +3576,8 @@ int main()
 	if (test_step16_ole_embedded_odf() != 0)
 		return 1;
 	if (test_step17_mso_mhtml_and_companion_html() != 0)
+		return 1;
+	if (test_step18_deep_wps_lowercase_package() != 0)
 		return 1;
 	std::cout << "office_embedded_test PASSED.\n";
 	return 0;

@@ -13,7 +13,7 @@ class ThreadSafeOLEStorage;
 
 namespace doctotext
 {
-	static const int kMaxEmbedDepth = 4;
+	static const int kMaxEmbedDepth = 10;
 	static const int kMaxEmbedCount = 20;
 	static const size_t kMaxEmbedBytes = 64ULL * 1024ULL * 1024ULL;
 

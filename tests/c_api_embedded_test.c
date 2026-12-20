@@ -442,12 +442,14 @@ int main(void)
 			"DEPTH_L1_MARKER_第一层中文",
 			"DEPTH_L2_MARKER_第二层中文",
 			"DEPTH_L3_MARKER_第三层中文",
-			"DEPTH_L4_MARKER_第四层中文"
+			"DEPTH_L4_MARKER_第四层中文",
+			"DEPTH_L5_MARKER",
+			"DEPTH_L10_MARKER"
 		};
-		const char* depth_forb[] = {"DEPTH_L5_SHOULD_STOP"};
+		const char* depth_forb[] = {"DEPTH_L11_SHOULD_STOP"};
 		if (!run_file_and_buffer_case(
 		        "embedded_fixtures/boundary_depth_mixed.pdf",
-		        depth_on, 5, depth_forb, 1,
+		        depth_on, 7, depth_forb, 1,
 		        NULL, 0, NULL, 0, 0))
 			return 1;
 
@@ -518,11 +520,11 @@ int main(void)
 	/* 12. Concurrent C API across pthreads (mixed hosts + depth + OCR callbacks) */
 	{
 		ThreadJob jobs[8] = {
-			{"embedded_fixtures/boundary_depth_mixed.pdf", "DEPTH_L4_MARKER_第四层中文", "DEPTH_L5_SHOULD_STOP", 0, 0},
+			{"embedded_fixtures/boundary_depth_mixed.pdf", "DEPTH_L10_MARKER", "DEPTH_L11_SHOULD_STOP", 0, 0},
 			{"embedded_fixtures/host_docx_multi.docx", "DOCX_OLE10_GB18030_", NULL, 1, 0},
 			{"embedded_fixtures/host_doc_multi.doc", "DOC_POOL_DOCX_OK_中文DOCX", NULL, 0, 0},
 			{"embedded_fixtures/host_pdf_multi.pdf", "PDF_ANNOT_XLSX_OK_中文批注", NULL, 1, 0},
-			{"embedded_fixtures/boundary_depth_mixed.pdf", "DEPTH_L4_MARKER_第四层中文", "DEPTH_L5_SHOULD_STOP", 0, 0},
+			{"embedded_fixtures/boundary_depth_mixed.pdf", "DEPTH_L10_MARKER", "DEPTH_L11_SHOULD_STOP", 0, 0},
 			{"embedded_fixtures/host_xls_multi.xls", "XLS_MBD_DIRECT_DOC_OK_内嵌中文文档", NULL, 0, 0},
 			{"embedded_fixtures/host_ppt_multi.ppt", "PPT_EXOLE_ZLIB_DOCX_OK_中文", NULL, 0, 0},
 			{"embedded_fixtures/boundary_zip_bomb.docx", "SURVIVED_AFTER_BOMB_OK_存活中文", NULL, 0, 0},

@@ -4,8 +4,8 @@
 *.idea
 *.bz2
 *.sha1
-build/
-version.h
+/build/
+/version.h
 src/doctotext
 src/libdoctotext.so
 tests/c_api_test

@@ -926,12 +926,20 @@ def main():
         ],
     ))
 
-    # 12. boundary_depth_mixed.pdf: L0(PDF) -> L1(DOCX) -> L2(PPT) -> L3(XLS) -> L4(DOCX) -> L5(TXT stop)
+    # 12. boundary_depth_mixed.pdf: L0(PDF) -> L1(DOCX) -> L2(PPT) -> L3(XLS) -> L4(DOCX) -> ... -> L10(DOCX) -> L11(TXT stop)
+    cur_inner = build_ole2_from_tree([
+        {"name": "\x01Ole10Native", "is_storage": False,
+         "data": make_ole10_native_stream("l11.txt", "l11.txt", "DEPTH_L11_SHOULD_STOP_第十一层".encode("utf-8"))}
+    ])
+    for lv in range(10, 4, -1):
+        sub_docx = make_docx_bytes(f"DEPTH_L{lv}_MARKER", extra_entries=[
+            ("word/embeddings/next.bin", cur_inner)
+        ])
+        cur_inner = build_ole2_from_tree([
+            {"name": "package" if (lv % 2 == 0) else "Package", "is_storage": False, "data": sub_docx}
+        ])
     l4_docx = make_docx_bytes("DEPTH_L4_MARKER_第四层中文", extra_entries=[
-        ("word/embeddings/l5.bin", build_ole2_from_tree([
-            {"name": "\x01Ole10Native", "is_storage": False,
-             "data": make_ole10_native_stream("l5.txt", "l5.txt", "DEPTH_L5_SHOULD_STOP_第五层".encode("utf-8"))}
-        ]))
+        ("word/embeddings/l5.bin", cur_inner)
     ])
     l3_xls = build_ole2_from_tree([
         {"name": "Workbook", "is_storage": False, "data": make_biff8_workbook("DEPTH_L3_MARKER_第三层中文")},

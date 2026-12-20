@@ -124,19 +124,10 @@ namespace
 		return false;
 	}
 
-	bool hasStream(const std::vector<std::string>& entries, const char* target)
-	{
-		for (size_t i = 0; i < entries.size(); ++i)
-		{
-			if (entries[i] == target)
-				return true;
-		}
-		return false;
-	}
-
-	bool hasActualStreamIgnoreCase(ThreadSafeOLEStorage& storage,
-	                               const std::vector<std::string>& entries,
-	                               const char* target)
+	bool findActualStreamIgnoreCase(ThreadSafeOLEStorage& storage,
+	                                const std::vector<std::string>& entries,
+	                                const char* target,
+	                                std::string& out_actual_name)
 	{
 		for (size_t i = 0; i < entries.size(); ++i)
 		{
@@ -146,6 +137,7 @@ namespace
 				if (r != NULL)
 				{
 					delete r;
+					out_actual_name = entries[i];
 					return true;
 				}
 			}
@@ -153,15 +145,25 @@ namespace
 		return false;
 	}
 
-	const char* findDirectPayloadStreamName(const std::vector<std::string>& entries)
+	bool hasActualStreamIgnoreCase(ThreadSafeOLEStorage& storage,
+	                               const std::vector<std::string>& entries,
+	                               const char* target)
+	{
+		std::string unused_name;
+		return findActualStreamIgnoreCase(storage, entries, target, unused_name);
+	}
+
+	bool findDirectPayloadStreamName(ThreadSafeOLEStorage& storage,
+	                                 const std::vector<std::string>& entries,
+	                                 std::string& out_actual_name)
 	{
 		static const char* const kDirectStreamNames[] = {"CONTENTS", "Package", "EmbeddedOdf"};
 		for (size_t i = 0; i < sizeof(kDirectStreamNames) / sizeof(kDirectStreamNames[0]); ++i)
 		{
-			if (hasStream(entries, kDirectStreamNames[i]))
-				return kDirectStreamNames[i];
+			if (findActualStreamIgnoreCase(storage, entries, kDirectStreamNames[i], out_actual_name))
+				return true;
 		}
-		return NULL;
+		return false;
 	}
 
 	bool looksLikeZlibHeader(const unsigned char* p, size_t len)
@@ -772,16 +774,18 @@ bool extractFromOLEStorage(ThreadSafeOLEStorage& storage,
 	if (hasActualStreamIgnoreCase(storage, entries, "Workbook") ||
 	    hasActualStreamIgnoreCase(storage, entries, "Book"))
 		return extractFromOLEStorageWithParser<XLSParser>(storage, hint_name, ctx, out_text);
-	if (hasStream(entries, "WordDocument"))
+	if (hasActualStreamIgnoreCase(storage, entries, "WordDocument"))
 		return extractFromOLEStorageWithParser<DOCParser>(storage, hint_name, ctx, out_text);
-	if (hasStream(entries, "PowerPoint Document") || hasStream(entries, "Text_Content"))
+	if (hasActualStreamIgnoreCase(storage, entries, "PowerPoint Document") ||
+	    hasActualStreamIgnoreCase(storage, entries, "Text_Content"))
 		return extractFromOLEStorageWithParser<PPTParser>(storage, hint_name, ctx, out_text);
 
 	// 2. \x01Ole10Native wrapped payload
-	if (hasStream(entries, "\x01Ole10Native"))
+	std::string ole10_name;
+	if (findActualStreamIgnoreCase(storage, entries, "\x01Ole10Native", ole10_name))
 	{
 		std::vector<unsigned char> raw_stream;
-		if (readOLEStreamBytes(storage, "\x01Ole10Native", ctx.max_bytes, raw_stream))
+		if (readOLEStreamBytes(storage, ole10_name, ctx.max_bytes, raw_stream))
 		{
 			std::string native_name;
 			std::vector<unsigned char> payload;
@@ -797,11 +801,12 @@ bool extractFromOLEStorage(ThreadSafeOLEStorage& storage,
 		}
 	}
 
-	// 3. Direct embedded payload streams (CONTENTS: PDF/RTF/etc., Package: OOXML, EmbeddedOdf: ODF .odt/.ods/.odp/.odg)
-	if (const char* stream_name = findDirectPayloadStreamName(entries))
+	// 3. Direct embedded payload streams (CONTENTS: PDF/RTF/etc., Package/package: OOXML, EmbeddedOdf: ODF .odt/.ods/.odp/.odg)
+	std::string direct_stream_name;
+	if (findDirectPayloadStreamName(storage, entries, direct_stream_name))
 	{
 		std::vector<unsigned char> payload;
-		if (readOLEStreamBytes(storage, stream_name, ctx.max_bytes, payload))
+		if (readOLEStreamBytes(storage, direct_stream_name, ctx.max_bytes, payload))
 		{
 			return extractFromEmbeddedBuffer(payload.data(), payload.size(), hint_name, ctx, out_text);
 		}
@@ -1103,14 +1108,16 @@ bool extractFromEmbeddedContainerBuffer(const unsigned char* data,
 			std::vector<std::string> entries;
 			if (storage.getStreamsAndStoragesList(entries))
 			{
-				if (hasStream(entries, "\x01Ole10Native") || findDirectPayloadStreamName(entries) != NULL)
+				std::string unused_stream;
+				if (findActualStreamIgnoreCase(storage, entries, "\x01Ole10Native", unused_stream) ||
+				    findDirectPayloadStreamName(storage, entries, unused_stream))
 				{
 					return extractFromOLEStorage(storage, hint_name, ctx, out_text);
 				}
-				if (!hasStream(entries, "WordDocument") &&
+				if (!hasActualStreamIgnoreCase(storage, entries, "WordDocument") &&
 				    !hasActualStreamIgnoreCase(storage, entries, "Workbook") &&
 				    !hasActualStreamIgnoreCase(storage, entries, "Book") &&
-				    !hasStream(entries, "PowerPoint Document"))
+				    !hasActualStreamIgnoreCase(storage, entries, "PowerPoint Document"))
 				{
 					if (extractFromMsoOLEStorage(storage, hint_name, ctx, out_text))
 						return true;
