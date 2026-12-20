@@ -147,7 +147,7 @@ void PrintHelp() {
     std::printf("  --ocr-threads=[N]\t\tONNX Runtime intra-op threads (default: 2).\n");
     std::printf("  --ocr-limit-side=[N]\t\toverride detection max side resize limit.\n");
     std::printf("  --ocr-no-filter\t\tdisable icon/blank/aspect-ratio image filtering.\n");
-    std::printf("  --ocr-auto-rotate\t\tenable 360-deg enhanced rotation detection (default: skew-only deskew).\n");
+    std::printf("  --[no-]ocr-auto-rotate\tenable/disable 360-deg enhanced rotation detection (default: enabled).\n");
     std::printf("  --ocr-card\t\t\tenable card/ID/ticket enhanced detection & layout formatting.\n");
     std::printf("  --ocr-tag\t\t\twrap recognized image text in [图片文字: ...] markers.\n");
     std::printf("  --ocr-opt=[KEY=VALUE]\t\tpass backend-specific option (e.g. det_db_thresh=0.25).\n");

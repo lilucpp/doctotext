@@ -1768,7 +1768,7 @@ std::string FormatCardDisplayText(const cv::Mat& norm_bgr,
 } // namespace
 
 void PPOCRv6Engine::ApplyExtraOptions(const OcrBackendConfig& config) {
-    auto_rotate_ = false;
+    auto_rotate_ = true;
     card_mode_ = false;
     explicit_limit_side_ = (config.limit_side_len > 0);
     if (config.limit_side_len > 0) {
@@ -2338,25 +2338,25 @@ bool PPOCRv6Engine::ApplyOrientationAndDeskew(cv::Mat& norm_bgr,
             const auto samples = TopLongestBoxIndices(boxes, 3);
             double sum0 = 0.0;
             double sum180 = 0.0;
-            size_t cnt0 = 0;
-            size_t cnt180 = 0;
+            size_t probed0 = 0;
+            size_t probed180 = 0;
             const auto tp0 = std::chrono::high_resolution_clock::now();
             for (size_t idx : samples) {
                 std::string t;
                 float c = 0.0f;
-                if (RecognizeSingleBox(norm_bgr, boxes[idx], false, false, &t, &c) && !t.empty()) {
-                    sum0 += c;
-                    ++cnt0;
+                if (RecognizeSingleBox(norm_bgr, boxes[idx], false, false, &t, &c)) {
+                    ++probed0;
+                    if (!t.empty()) sum0 += c;
                 }
-                if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c) && !t.empty()) {
-                    sum180 += c;
-                    ++cnt180;
+                if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c)) {
+                    ++probed180;
+                    if (!t.empty()) sum180 += c;
                 }
             }
             rec_probe_ms += std::chrono::duration<double, std::milli>(
                 std::chrono::high_resolution_clock::now() - tp0).count();
-            const float c0 = cnt0 ? static_cast<float>(sum0 / static_cast<double>(cnt0)) : 0.0f;
-            const float c180 = cnt180 ? static_cast<float>(sum180 / static_cast<double>(cnt180)) : 0.0f;
+            const float c0 = probed0 ? static_cast<float>(sum0 / static_cast<double>(probed0)) : 0.0f;
+            const float c180 = probed180 ? static_cast<float>(sum180 / static_cast<double>(probed180)) : 0.0f;
             norm_bgr = Rotate90Step(norm_bgr, (c180 > c0) ? 270 : 90);
             run_det();
             transformed = true;
@@ -2388,32 +2388,36 @@ bool PPOCRv6Engine::ProbeAndFixUpsideDown180(cv::Mat& norm_bgr,
     const auto samples = TopLongestBoxIndices(boxes, 3);
     double sum0 = 0.0;
     size_t cnt0 = 0;
+    size_t probed0 = 0;
     const auto tp0 = std::chrono::high_resolution_clock::now();
     for (size_t idx : samples) {
         std::string t;
         float c = 0.0f;
         if (RecognizeSingleBox(norm_bgr, boxes[idx], false, false, &t, &c)) {
             cached[idx] = {true, t, c};
+            ++probed0;
             if (!t.empty()) {
                 sum0 += c;
                 ++cnt0;
             }
         }
     }
-    const float avg0 = cnt0 ? static_cast<float>(sum0 / static_cast<double>(cnt0)) : 0.0f;
+    const float avg0 = probed0 ? static_cast<float>(sum0 / static_cast<double>(probed0)) : 0.0f;
     bool flipped = false;
-    if (avg0 < 0.75f) {
+    if (cnt0 == 0 || avg0 < 0.75f) {
         double sum180 = 0.0;
-        size_t cnt180 = 0;
+        size_t probed180 = 0;
         for (size_t idx : samples) {
             std::string t;
             float c = 0.0f;
-            if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c) && !t.empty()) {
-                sum180 += c;
-                ++cnt180;
+            if (RecognizeSingleBox(norm_bgr, boxes[idx], true, false, &t, &c)) {
+                ++probed180;
+                if (!t.empty()) {
+                    sum180 += c;
+                }
             }
         }
-        const float avg180 = cnt180 ? static_cast<float>(sum180 / static_cast<double>(cnt180)) : 0.0f;
+        const float avg180 = probed180 ? static_cast<float>(sum180 / static_cast<double>(probed180)) : 0.0f;
         if (avg180 > avg0 + 0.05f) {
             flipped = true;
         }

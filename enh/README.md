@@ -87,7 +87,7 @@ cmake --build enh/build_test -j4
 | `--ocr-threads=[N]` | `2` | ONNX Runtime CPU `intra_op_num_threads` |
 | `--ocr-limit-side=[N]` | 按档位默认 | 覆盖检测阶段最大边缩放限制 |
 | `--ocr-no-filter` | 开启过滤 | 关闭装饰小图标 / 纯色图 / 长宽比过滤 |
-| `--ocr-auto-rotate` | 关闭 | 开启全 360° 增强旋转检测（竖框 90°/270° 先验 + Top-3 置信度门控 180° 纠偏） |
+| `--ocr-auto-rotate` / `--no-ocr-auto-rotate` | 开启 | 开关全 360° 增强旋转检测（竖框 90°/270° 先验 + Top-3 置信度门控 180° 纠偏，默认开启） |
 | `--ocr-card` | 关闭 | 开启卡证/票据专项模式（高清大图>=1500px自适应放大检测、禁用双栏劈分阅读序、`[签章]`/`[照片区]` 隔离、双语副标折叠及上下键值配对显示） |
 | `--ocr-tag` | 关闭 | 用 `[图片文字: ...]` 标记包裹识别出的图片内容 |
 | `--ocr-opt=[KEY=VALUE]` | — | 透传后端微调参数（如 `det_db_thresh=0.25`、`unclip_ratio=1.6`、`auto_rotate=1`、`card=1`） |
@@ -316,7 +316,7 @@ std::unique_ptr<IOcrEngine> OcrEngineFactory::CreateEngine(const std::string& en
 
 ### 7.1 内置旋转机制与开关
 - **默认模式（方案 A，零额外耗时）**：自动采用 X 优先四角点排序消除倾斜长行倒置 Bug，并根据 `Det` 长框倾角中位数对 $|\theta| \in [2^\circ, 65^\circ)$ 的倾斜拍照/扫描件自动执行轻量 `warpAffine` 摆正重认；`0°` 正常图额外开销 $< 0.01\text{ ms}$。
-- **全 360° 增强模式（`--ocr-auto-rotate` 或 `--ocr-opt auto_rotate=1`）**：在默认模式基础上增加 `Det` 竖框占比先验（识别 `90°/270°` 侧转整页）与 Top-3 最长框早期置信度门控（识别 `180°` 倒置页）。正常 `0°` 图片会复用前 3 框识别结果，额外推理耗时 **`0.0 ms`**；大角度旋转页实测覆盖 `0°~360°` 全角度。
+- **全 360° 增强模式（默认开启，可通过 `--no-ocr-auto-rotate` 或 `--ocr-opt auto_rotate=0` 关闭）**：在倾斜纠偏基础上增加 `Det` 竖框占比先验（识别 `90°/270°` 侧转整页）与 Top-3 最长框早期置信度门控（识别 `180°` 倒置页）。正常 `0°` 图片会复用前 3 框识别结果，额外推理耗时 **`0.0 ms`**；大角度旋转页实测覆盖 `0°~360°` 全角度。
 - **同页正倒混排（可选外挂行分类模型）**：如同一张图内既有正向正文又夹杂倒置 180° 行，可在 `model.ini` 中配置 `cls_model=` 挂载轻量行级方向模型（同时支持传统 `48x192` 的 `ch_ppocr_mobile_v2.0_cls` 及 `80x160` 的 `PP-LCNet_x0_25_textline_ori`）。
 
 ### 7.2 实测耗时对比（PP-OCRv6 tiny，Linux x86_64 2 线程）

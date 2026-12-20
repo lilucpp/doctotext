@@ -1068,13 +1068,8 @@ void TestRealPPOCRv6AndCApiIntegration() {
             EXPECT_TRUE(bres.full_text.find("Continued") != std::string::npos);
         }
 
-        // Enhanced 360-deg auto_rotate mode
-        OcrBackendConfig rot_cfg = cfg;
-        rot_cfg.extra_opts["auto_rotate"] = "1";
-        std::string rot_err;
-        auto rot_eng = OcrEngineFactory::CreateAndInitialize(rot_cfg, &rot_err);
-        EXPECT_TRUE(rot_eng != nullptr);
-        if (rot_eng) {
+        // Enhanced 360-deg auto_rotate mode (enabled by default; also test explicit auto_rotate="0" opt-out)
+        {
             const cv::Mat cdoc = cv::imread(TestAsset("tests_img/chinese_doc.jpeg"));
             EXPECT_TRUE(!cdoc.empty());
             for (int deg : {cv::ROTATE_180, cv::ROTATE_90_CLOCKWISE, cv::ROTATE_90_COUNTERCLOCKWISE}) {
@@ -1082,7 +1077,7 @@ void TestRealPPOCRv6AndCApiIntegration() {
                 cv::rotate(cdoc, rimg, deg);
                 std::vector<uint8_t> rbuf;
                 cv::imencode(".png", rimg, rbuf);
-                const OcrResult rres = rot_eng->Recognize({rbuf.data(), rbuf.size(), "rot.png", false});
+                const OcrResult rres = engine->Recognize({rbuf.data(), rbuf.size(), "rot.png", false});
                 EXPECT_TRUE(rres.success);
                 EXPECT_TRUE(rres.full_text.find("新鲜甘草") != std::string::npos);
             }
@@ -1099,11 +1094,26 @@ void TestRealPPOCRv6AndCApiIntegration() {
                         cv::Scalar(0, 0, 0), 2, cv::LINE_AA);
             std::vector<uint8_t> mixed_png;
             cv::imencode(".png", mixed_180, mixed_png);
-            const OcrResult mres = rot_eng->Recognize({mixed_png.data(), mixed_png.size(), "mixed180.png", false});
+            const OcrResult mres = engine->Recognize({mixed_png.data(), mixed_png.size(), "mixed180.png", false});
             EXPECT_TRUE(mres.success);
             EXPECT_TRUE(mres.full_text.find("TOP HEADER") != std::string::npos);
             EXPECT_TRUE(mres.full_text.find("UPSIDE LINE") != std::string::npos);
             EXPECT_TRUE(mres.full_text.find("BOTTOM FOOTER") != std::string::npos);
+
+            OcrBackendConfig no_rot_cfg = cfg;
+            no_rot_cfg.extra_opts["auto_rotate"] = "0";
+            std::string no_rot_err;
+            auto no_rot_eng = OcrEngineFactory::CreateAndInitialize(no_rot_cfg, &no_rot_err);
+            EXPECT_TRUE(no_rot_eng != nullptr);
+            if (no_rot_eng) {
+                cv::Mat r180;
+                cv::rotate(cdoc, r180, cv::ROTATE_180);
+                std::vector<uint8_t> rbuf180;
+                cv::imencode(".png", r180, rbuf180);
+                const OcrResult nres = no_rot_eng->Recognize({rbuf180.data(), rbuf180.size(), "rot180_off.png", false});
+                EXPECT_TRUE(nres.success);
+                EXPECT_TRUE(nres.full_text.find("新鲜甘草") == std::string::npos);
+            }
         }
 
         // 7c. JPEG EXIF orientation (Orientation=3 / 180 deg) decoded upright by default

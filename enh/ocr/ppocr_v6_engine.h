@@ -54,7 +54,7 @@ private:
     std::vector<std::string> dict_;
     std::mutex mutex_;
     bool initialized_ = false;
-    bool auto_rotate_ = false;
+    bool auto_rotate_ = true;
     bool card_mode_ = false;
     bool explicit_limit_side_ = false;
 
