@@ -8,7 +8,26 @@
 
 DocToText-Enhanced (DocToText-enh) is an actively maintained evolution of SILVERCODERS DocToText. Written in pure C/C++ with no JVM or Python runtime dependency, it extracts plain text, annotations, and metadata from Microsoft Office (DOC, DOCX, XLS, XLSB, XLSX, PPT, PPTX), OpenDocument (ODT, ODS, ODP), PDF, RTF, HTML, EML, iWork, source code, and images. It includes both the ultra-lightweight core library (`libdoctotext` / `doctotext`) with callback-based OCR and the standalone **`doctotext-enh` CLI** ([`enh/`](enh/README.md)) with built-in offline **PP-OCRv6** (ONNX Runtime + minimal static OpenCV).
 
-Compared with the original SILVERCODERS (0.2.x) and lithiumFlower releases, DocToText-enh adds PDF 2D reading-order and multi-column sorting, PDF attachments/annotations/forms extraction, callback-based OCR for embedded and scanned images (with dual-layer PDF deduplication), the out-of-the-box **`doctotext-enh`** offline OCR CLI (with lazy model loading, noise filtering, EXIF/360° rotation recovery, table/XY-Cut layout reconstruction, multi-page TIFF & animated GIF support), recursive embedded-document parsing with safety bounds, broader legacy Office and modern iWork (13/18+) support, public format-sniffing and encoding-detection C APIs, and a local comparison viewer against Apache Tika.
+Compared with the original SILVERCODERS (0.2.x) and lithiumFlower releases, DocToText-enh adds OFD/UOF/XPS/CEBX/OfficeXML/MHTML parsing, password decryption callbacks, PDF 2D reading-order and multi-column sorting, PDF attachments/annotations/forms/JPX (JPEG 2000) extraction, callback-based OCR & reentrant archive callbacks for embedded objects and archives (depth up to 10), the out-of-the-box **`doctotext-enh`** offline OCR CLI (with lazy model loading, noise filtering, EXIF and default-on 360° rotation recovery, table/XY-Cut layout reconstruction, multi-page TIFF, animated GIF, FITS/PIX/DIB support), static thread-safe MIME parsing (vendored `mimetic`), public format-sniffing and encoding-detection C APIs, and a local comparison viewer against Apache Tika.
+
+---
+
+## What's New in v5.1.8 (Since v5.1.7)
+
+- **New Document & E-Document Formats**:
+  - **OFD / UOF / CEBX**: Native parsers for `.ofd`, `.uof` (1.x/2.x/3.x with UOF 1.x Base64 image/attachment decoding and Yozo UOF 3.0 SM3/SM4 decryption via vendored `gmssl_lite`), and Founder Apabi **CEBX** (`.cebx` fixed-layout text, embedded image OCR, and encryption detection).
+  - **XPS / Office XML / MHTML**: Added MS-XPS & OpenXPS (`.xps`/`.oxps`) layout recovery + OCR, Office 2003 XML ML & Flat OPC (`officexml_parser`), plus `.mhtml`/`.mht` and Microsoft Office companion folder (`.mso` / `.htm`) parsing.
+- **Decryption & Password Callbacks**:
+  - Added password callback API (`setPasswordCallback()` / `doctotext_extractor_params_set_password_callback()`) and decryption for password-protected DOC, XLS, PPT, OOXML, XLSB, and PDF documents alongside `DOCTOTEXT_STATUS_ENCRYPTED` reporting.
+- **PDF & Image OCR Upgrades (`doctotext` & `doctotext-enh`)**:
+  - **ISO 32000-1 PDF image pipeline**: Added chained stream filters (`/A85`/`/Fl`/`/DCT`/`/RL`/`/JPX`), PNG Predictor 10–15, Indexed 4-bit, CMYK+SMask, Inline `BI`/`ID`/`EI` images, stamp `/AP` appearance streams, and real JPEG 2000 (`JPXDecode` / `.jp2`/`.j2k`/`.jpx`/`.jpc`) via bundled OpenJPEG in minimal static OpenCV builds.
+  - **Raster decoders & default 360° OCR auto-rotate**: Added zero-dependency `.dib` (headerless DIB), `.fit`/`.fits` (FITS), and `.pix` (Alias PIX) decoders; `PPOCRv6Engine` now enables 90°/270°/180° orientation recovery and per-box 180° retry by default (with cached Top-3 probing and empty-box-aware confidence averaging; disable with `--no-ocr-auto-rotate` / `auto_rotate=0`).
+- **Embedded Extraction, Archive Callback & Thread Safety**:
+  - Added reentrant `archive_parser_callback` (`doctotext_extractor_params_set_archive_parser_callback()`) with TLS isolation, raised recursion bound `kMaxEmbedDepth` from `4` to `10`, supported case-insensitive OLE streams, OLE1 `Ole10Native`/`PBrush`, OLE2 `EmbeddedOdf`, and tolerant PPT `ExOleObjStg` zlib fallback.
+  - Vendored lock-free thread-safe `mimetic 0.9.8` statically into `3rdparty/mimetic_src` (removing the external `libmimetic.so` dependency).
+  - Expanded archive sniffing (`DOCTOTEXT_PARSER_ARCHIVE`) to recognize `.jar`, `.war`, `.ear`, `.a`, `.ar`, `.iso`, `.lz`, and `.lzma`.
+- **Cross-Platform CI Hardening**:
+  - Added `.gitattributes` enforcing binary/`-text` preservation across `tests/` and `tests_img/` so ASCII-encoded PDFs (such as `/A85` inline images) and binary archive fixtures do not get CRLF-mangled under Windows `core.autocrlf=true`.
 
 ---
 
@@ -16,7 +35,7 @@ Compared with the original SILVERCODERS (0.2.x) and lithiumFlower releases, DocT
 
 - Core Library + Standalone Offline OCR CLI:
   - Core `libdoctotext` / `doctotext` does not bundle an OCR engine—it keeps zero heavy dependencies and forwards raw image bytes (standalone images or embedded graphics) to your custom callback (`doctotext_extractor_params_set_image_parser_callback()`) and stitches recognized text back in reading order.
-  - Standalone **`doctotext-enh`** (`enh/main_enh.cpp`, see [enh/README.md](enh/README.md)) embeds **PP-OCRv6** (`ONNX Runtime` + minimal static `OpenCV` + `stb_image`, ~6.1 MB `tiny` models) for zero-setup offline OCR with lazy initialization (`LazyOcrContext` — zero inference overhead on pure-text documents), 3-level icon/blank filtering, EXIF & 360° rotation recovery (`--ocr-auto-rotate`), table/XY-Cut multi-column layout reconstruction, and hot-swappable `tiny` / `medium` / `high` model profiles (`--ocr-profile`, `--ocr-models`, `DOCTOTEXT_OCR_MODELS`).
+  - Standalone **`doctotext-enh`** (`enh/main_enh.cpp`, see [enh/README.md](enh/README.md)) embeds **PP-OCRv6** (`ONNX Runtime` + minimal static `OpenCV` + `stb_image`, ~6.1 MB `tiny` models) for zero-setup offline OCR with lazy initialization (`LazyOcrContext` — zero inference overhead on pure-text documents), 3-level icon/blank filtering, EXIF & 360° rotation recovery (`--[no-]ocr-auto-rotate`, enabled by default), table/XY-Cut multi-column layout reconstruction, and hot-swappable `tiny` / `medium` / `high` model profiles (`--ocr-profile`, `--ocr-models`, `DOCTOTEXT_OCR_MODELS`).
 - Unified Native Extraction: Combines native parsers for legacy binary Office, OpenXML, ODF, PDF, and iWork with automatic encoding detection (UTF-8, GBK/GB18030, UTF-16LE) via libcharsetdetect.
 - C ABI First: The pure C interface (doctotext_c_api.h, __cdecl on Win32) is recommended over C++ across compiler boundaries (such as MinGW DLLs used from MSVC) and for FFI bindings in Python, Go, Rust, and C#.
 - Portable Packaging: On Linux, binaries and shared libraries use $ORIGIN runpaths to locate bundled libraries in the same directory; on Windows, DLLs load from the adjacent directory—no root installation or LD_LIBRARY_PATH required.
@@ -55,18 +74,19 @@ Originally created by SILVERCODERS (2006–2013) and updated by lithiumFlower (2
 | Format Family | Extensions | Parser Engine | In-Place Embedded Images | Metadata & Notes |
 | :--- | :--- | :--- | :---: | :---: |
 | Microsoft Office (Legacy) | doc, xls, xlsb, ppt | Native OLE2 / BIFF | Yes | Yes |
-| Office Open XML (OOXML) | docx, xlsx, pptx | Native XML / Unzip | Yes | Yes |
+| Office Open XML & Office XML | docx, xlsx, pptx, xml (2003 ML / Flat OPC) | Native XML / Unzip / OfficeXML | Yes | Yes |
 | OpenDocument (ODF) | odt, ods, odp, odg, fodt, fods, fodp | Native XML / ZIP / Flat | Yes | Yes |
+| Electronic & Fixed-Layout Docs | ofd, uof, cebx, xps, oxps | Native OFD / UOF / CEBX / XPS Parsers | Yes (OFD/UOF/XPS/CEBX) | UOF 3.0 SM4 decryption, CEBX encryption detection |
 | Apple iWork | pages, numbers, key | Native XML & .iwa (Snappy/Protobuf) | - | Text only (09 & 13/18+) |
-| Portable Document Format | pdf (Typeset text & Scans) | Native PDFParser | Yes (2D In-Place & Scan Fallback) | Yes |
-| Web & Rich Text | html, htm, rtf | HTML / RTF Parser | Embedded RTF OLE | Headless HTML fragments, Hyperlinks |
-| Email Message | eml (RFC 822) | Mimetic MIME Parser | - | Headers & Parts |
+| Portable Document Format | pdf (Typeset text & Scans) | Native PDFParser | Yes (2D In-Place, JP2/JPX & Scan Fallback) | Yes |
+| Web & Rich Text | html, htm, rtf | HTML / RTF Parser | Embedded RTF OLE & `.mso` | Headless HTML fragments, Hyperlinks |
+| Email & MHTML | eml (RFC 822), mhtml, mht | Static Thread-Safe Mimetic | Embedded Attachments/Images | Headers & Parts |
 
 ### Standalone Images (Callback-Based — User-Implemented Parsing)
 
 | Category | Supported Formats | Detection Method | Handling |
 | :--- | :--- | :--- | :--- |
-| Raster Images | png, jpg, jpeg, webp, bmp, tiff, tif, jfif, gif, pnm | Magic byte sniffing (png, jpg/jfif, webp, bmp, tiff, gif) & file extension (pnm) | Dispatched as raw bytes to user callback (DOCTOTEXT_PARSER_IMAGE) |
+| Raster Images | png, jpg, jpeg, webp, bmp, dib, tiff, tif, jfif, gif, jp2, j2k, jpx, jpc, fit, fits, pix, pnm | Magic byte sniffing (png/jpg/jfif/webp/bmp/dib/tiff/gif/jp2/j2k/fits) & extension/header sniffing (pix/pnm) | Dispatched as raw bytes to user callback (DOCTOTEXT_PARSER_IMAGE) |
 
 > How Image Parsing & Controls Work
 >
@@ -88,7 +108,7 @@ Provides automatic multi-encoding detection (UTF-8, GBK, GB18030, UTF-16LE):
 
 | Category | Supported Extensions | Sniffing Method | Status |
 | :--- | :--- | :--- | :--- |
-| Compressed Archives | zip, tar, gz, tgz, 7z, rar, bz2, tbz2, xz, txz, z | Binary magic bytes (PK, ustar, 1F8B, BZh, 7z, Rar!, XZ, etc.) | Format sniffing supported (DOCTOTEXT_PARSER_ARCHIVE); recursive content extraction intentionally unsupported |
+| Compressed Archives | zip, tar, gz, tgz, 7z, rar, bz2, tbz2, xz, txz, z, lz, lzma, iso, jar, war, ear, a, ar | Binary magic bytes (PK, ustar, 1F8B, BZh, 7z, Rar!, XZ, CD001, `!<arch>`, etc.) | Format sniffing supported (`DOCTOTEXT_PARSER_ARCHIVE`); embedded archives inside documents can be handled via `doctotext_extractor_params_set_archive_parser_callback()` |
 
 > Architectural Rationale: Why DocToText Does Not Unpack Archives
 >
@@ -351,8 +371,9 @@ void parse_with_status(const char* path)
 # Pure-text fast path (disable OCR completely; pure-text docs also lazy-skip OCR automatically)
 ./doctotext-enh --no-ocr report.pdf
 
-# 360-deg rotation recovery / switch model profile (tiny | medium | high)
-./doctotext-enh --ocr-auto-rotate rotated_scan.png
+# 360-deg rotation recovery is enabled by default (disable via --no-ocr-auto-rotate); switch model profile (tiny | medium | high)
+./doctotext-enh rotated_scan.png
+./doctotext-enh --no-ocr-auto-rotate normal_scan.png
 ./doctotext-enh --ocr-profile=medium --ocr-models=/path/to/ppocr_v6 scan.pdf
 ```
 

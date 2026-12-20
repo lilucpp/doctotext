@@ -8,7 +8,26 @@
 
 DocToText-Enhanced（简称 DocToText-enh / DocToText 增强版）是基于 SILVERCODERS DocToText 的持续维护与增强版本。纯 C/C++ 实现，不依赖 JVM 或 Python 运行时，支持从 DOC/DOCX/XLS/XLSB/XLSX/PPT/PPTX、PDF、ODF、iWork、RTF/HTML/EML、常见图片及多编码文本中提取正文、批注与元数据。项目同时提供极轻量零重依赖的**核心库（`libdoctotext` / `doctotext`）**以及开箱即用内置离线 **PP-OCRv6** 的独立增强命令行工具 **`doctotext-enh`**（[详见 `enh/README.md`](enh/README.md)）。
 
-相比原版（SILVERCODERS 0.2.x / lithiumFlower）的主要增强：改进 PDF 多栏阅读顺序与公式排版，支持提取 PDF 内嵌附件、批注和表单；核心库提供解耦的图片 OCR 回调接口并自动跳过双层 PDF 背景底图；新增开箱即用的 **`doctotext-enh`** 离线 OCR CLI（内置 PP-OCRv6 `tiny` 模型，支持懒加载、三级噪点/小图标过滤、EXIF 与 `--ocr-auto-rotate` 360° 旋转纠偏、XY-Cut 多栏/表格版面重构、多页 TIFF 与动图 GIF 抽取）；支持 Office、PDF 等文档的多层递归嵌套解析与安全限制；补全老版 Office、流程图图形文本、新版苹果 iWork（13/18+）及部分加密文档的解析支持；提供文件格式嗅探与字符编码识别 C 接口，并配套本地文档对比预览工作台。
+相比原版（SILVERCODERS 0.2.x / lithiumFlower）的主要增强：新增 OFD、UOF、XPS/OXPS、CEBX、Office XML、MHTML 解析与密码解密回调；改进 PDF 多栏阅读顺序、公式排版与 JPEG 2000（JPXDecode）及内嵌附件/批注/表单提取；核心库提供解耦的图片 OCR 回调及可重入内嵌压缩包回调（嵌套深度上限提升至 10，并自动跳过双层 PDF 背景底图）；新增开箱即用的 **`doctotext-enh`** 离线 OCR CLI（内置 PP-OCRv6 `tiny` 模型，支持懒加载、三级噪点/小图标过滤、默认开启的 EXIF 与 360° 旋转纠偏、XY-Cut 多栏/表格版面重构、多页 TIFF、动图 GIF 及 FITS/PIX/DIB 解码）；静态化线程安全 MIME 解析（内置 `mimetic`）；提供文件格式嗅探与字符编码识别 C 接口，并配套本地文档对比预览工作台。
+
+---
+
+## v5.1.8 更新与优化说明（对比 v5.1.7）
+
+- **新增电子公文与复合文档格式支持**：
+  - **OFD / UOF / CEBX**：原生支持国标版式公文 **OFD**（`.ofd`）、**UOF**（`.uof` 1.x/2.x/3.x，含 1.x Base64 内嵌附件/图片解码及基于内置 `gmssl_lite` SM3/SM4 的永中 UOF 3.0 密文解密）与方正 **CEBX**（`.cebx` 版式文本抽取、图片 OCR 与加密状态识别）。
+  - **XPS / Office XML / MHTML**：新增 **MS-XPS / OpenXPS**（`.xps`/`.oxps` 版面还原与 OCR）、**Office XML / Flat OPC**（Word/Excel 2003 XML ML）解析，以及 `.mhtml`/`.mht` 与 Office `.mso`/`.htm` 伴生资源解析。
+- **文档解密与密码回调体系**：
+  - 新增密码回调接口（`setPasswordCallback()` / `doctotext_extractor_params_set_password_callback()`），全面支持加密 DOC、XLS、PPT、OOXML、XLSB 与 PDF 的按需解密与精确 `DOCTOTEXT_STATUS_ENCRYPTED` 状态探测。
+- **PDF 图像解码与 `doctotext-enh` OCR 全面升级**：
+  - **PDF ISO 32000-1 图像管线**：支持串联过滤器（`/A85`/`/Fl`/`/DCT`/`/RL`/`/JPX`）、PNG Predictor 10–15、Indexed 4-bit、CMYK+SMask、内联图像（`BI`/`ID`/`EI`）、图章外观 `/AP` 抽取，以及基于极简静态 OpenCV + OpenJPEG 的真实 **JPEG 2000（`JPXDecode`/`.jp2`/`.j2k`/`.jpx`/`.jpc`）** 解码。
+  - **新增光栅图解码与默认 360° 纠偏**：新增零依赖无头 **DIB（`.dib`）**、**FITS（`.fit`/`.fits`）** 与 **Alias PIX（`.pix`）** 解码器；`PPOCRv6Engine` **默认开启 360° 方向恢复与 180° 倒置纠偏**（含 Top-3 结果缓存复用、空解码框敏感置信度均值及单框 180° 重试，可用 `--no-ocr-auto-rotate` / `auto_rotate=0` 关闭）。
+- **递归嵌套提取、归档回调与并发安全**：
+  - 新增可重入压缩包解析回调 `doctotext_extractor_params_set_archive_parser_callback()` 与线程局部状态（TLS）隔离；递归深度上限 `kMaxEmbedDepth` 提升至 `10`，补全大小写无关 OLE 流查找、OLE1 `Ole10Native`/PBrush、OLE2 `EmbeddedOdf` 及 PPT `ExOleObjStg` zlib 容错。
+  - 将 `mimetic 0.9.8` 源码静态内置为无锁线程安全版本（`3rdparty/mimetic_src`），彻底移除外部 `libmimetic.so` 动态库运行时依赖。
+  - 压缩包魔数/类型探测（`DOCTOTEXT_PARSER_ARCHIVE`）扩展支持 `.jar`、`.war`、`.ear`、`.a`、`.ar`、`.iso`、`.lz`、`.lzma`。
+- **跨平台构建与 Windows CI 加固**：
+  - 新增 `.gitattributes` 锁定二进制样本与测试文件行尾，修复 Windows `core.autocrlf=true` 下纯 ASCII `/A85` PDF 测试用例被插入 `\r` 导致流长度截断的问题；Linux/Windows CI 统一纳入静态 OpenJPEG 验证。
 
 ---
 
@@ -16,7 +35,7 @@ DocToText-Enhanced（简称 DocToText-enh / DocToText 增强版）是基于 SILV
 
 - 核心库回调解耦 + 增强 CLI 开箱即用离线 OCR：
   - 核心库（`libdoctotext` / `doctotext`）不内置 OCR 引擎，通过图片解析回调将独立图片或文档内嵌图片的原始字节透传给调用方（可对接 PaddleOCR、ONNX Runtime、Tesseract 或视觉模型），识别结果按原位拼回正文；针对 PDF 支持双层文字去重与扫描件兜底。
-  - 独立增强命令行工具 **`doctotext-enh`**（`enh/main_enh.cpp`，详见 [enh/README.md](enh/README.md)）内置 **PP-OCRv6**（ONNX Runtime + 轻量静态 OpenCV + `stb_image`，随包内置约 6.1 MB `tiny` 模型），支持 `LazyOcrContext` 懒加载（纯文本文档零推理开销）、三级小图标/纯色图预过滤、EXIF 矫正与 360° 旋转恢复（`--ocr-auto-rotate`）、表格与 XY-Cut 多栏阅读序重构，并可通过 `model.ini`、`--ocr-profile`（`tiny`/`medium`/`high`）、`--ocr-models` 或 `DOCTOTEXT_OCR_MODELS` 热切换模型。
+  - 独立增强命令行工具 **`doctotext-enh`**（`enh/main_enh.cpp`，详见 [enh/README.md](enh/README.md)）内置 **PP-OCRv6**（ONNX Runtime + 轻量静态 OpenCV + `stb_image`，随包内置约 6.1 MB `tiny` 模型），支持 `LazyOcrContext` 懒加载（纯文本文档零推理开销）、三级小图标/纯色图预过滤、EXIF 矫正与默认开启的 360° 旋转恢复（`--[no-]ocr-auto-rotate`）、表格与 XY-Cut 多栏阅读序重构，并可通过 `model.ini`、`--ocr-profile`（`tiny`/`medium`/`high`）、`--ocr-models` 或 `DOCTOTEXT_OCR_MODELS` 热切换模型。
 - 统一多格式解析管道：整合老版二进制 Office、OpenXML、ODF、PDF、iWork 等原生解析器，并结合字符编码自动探测层，统一输出 UTF-8 文本与元数据（支持 UTF-8、GBK/GB18030、UTF-16LE 等）。
 - C 接口优先：推荐使用 doctotext_c_api.h 提供的标准 C 接口（Windows 32 位为 __cdecl），规避不同编译器之间的 C++ ABI 与标准库布局差异，便于 MSVC、Python、Go、Rust、C# 等直接调用。
 - 便携式目录分发：Linux 下可执行文件与共享库已配置 $ORIGIN 运行路径，直接按同级目录加载依赖库；Windows 按同级目录加载 DLL，无需 root 安装或配置 LD_LIBRARY_PATH。
@@ -55,18 +74,19 @@ DocToText 最初由 SILVERCODERS 开源（2006–2013），后由 lithiumFlower 
 | 格式家族 | 文件扩展名 | 底层解析引擎 | 内嵌图片就地抽取 | 批注与元数据 |
 | :--- | :--- | :--- | :---: | :---: |
 | Microsoft Office 经典二进制 | doc, xls, xlsb, ppt | 原生 OLE2 / BIFF | 支持 | 支持 |
-| Office Open XML (OOXML) | docx, xlsx, pptx | 原生 XML / Unzip | 支持 | 支持 |
+| Office Open XML 与 Office XML | docx, xlsx, pptx, xml (2003 ML / Flat OPC) | 原生 XML / Unzip / OfficeXML | 支持 | 支持 |
 | OpenDocument (ODF) | odt, ods, odp, odg, fodt, fods, fodp | 原生 XML / ZIP / Flat | 支持 | 支持 |
+| 版式公文与电子文档 | ofd, uof, cebx, xps, oxps | 原生 OFD / UOF / CEBX / XPS 解析器 | 支持（OFD/UOF/XPS/CEBX） | 支持 UOF 3.0 SM4 解密、CEBX 加密探测 |
 | Apple iWork | pages, numbers, key | 原生 XML 与 .iwa (Snappy/Protobuf) | - | 仅文本（支持 09 与 13/18+） |
-| 便携式文档格式 (PDF) | pdf (排版文字与扫描件) | 原生 PDFParser | 支持（几何原位注入与扫描兜底） | 支持 |
-| 网页与富文本 | html, htm, rtf | HTML / RTF Parser | 支持内嵌 RTF OLE | 支持裸 HTML 片段与超链接 |
-| 电子邮件格式 (Email) | eml (RFC 822) | Mimetic MIME Parser | - | 邮件头与附件 |
+| 便携式文档格式 (PDF) | pdf (排版文字与扫描件) | 原生 PDFParser | 支持（几何原位注入、JP2/JPX 与扫描兜底） | 支持 |
+| 网页与富文本 | html, htm, rtf | HTML / RTF Parser | 支持内嵌 RTF OLE 与 `.mso` | 支持裸 HTML 片段与超链接 |
+| 电子邮件与网页归档 | eml (RFC 822), mhtml, mht | 静态线程安全 Mimetic | 支持内嵌附件与图片 | 邮件头与多段正文 |
 
 ### 独立图像格式（支持设置图片解析回调，由调用方自行实现解析）
 
 | 类别 | 支持格式 | 识别机制 | 处理方式 |
 | :--- | :--- | :--- | :--- |
-| 光栅图像 | png, jpg, jpeg, webp, bmp, tiff, tif, jfif, gif, pnm | 文件头魔数嗅探（png/jpg/jfif/webp/bmp/tiff/gif）与扩展名识别（pnm） | 识别为 DOCTOTEXT_PARSER_IMAGE 并将原始字节流透传给用户回调 |
+| 光栅图像 | png, jpg, jpeg, webp, bmp, dib, tiff, tif, jfif, gif, jp2, j2k, jpx, jpc, fit, fits, pix, pnm | 文件头魔数嗅探（png/jpg/jfif/webp/bmp/dib/tiff/gif/jp2/j2k/fits）与扩展名/头探测（pix/pnm） | 识别为 DOCTOTEXT_PARSER_IMAGE 并将原始字节流透传给用户回调 |
 
 > 说明：图片解析与开关控制如何工作？
 >
@@ -88,7 +108,7 @@ DocToText 最初由 SILVERCODERS 开源（2006–2013），后由 lithiumFlower 
 
 | 类别 | 支持扩展名 | 识别机制 | 支持状态 |
 | :--- | :--- | :--- | :--- |
-| 压缩与打包格式 | zip, tar, gz, tgz, 7z, rar, bz2, tbz2, xz, txz, z | 文件头特征快速匹配（PK, ustar, 1F8B, BZh, 7z, Rar!, XZ 等） | 已支持类型识别 (DOCTOTEXT_PARSER_ARCHIVE)；刻意不支持内部解压与正文递归提取 |
+| 压缩与打包格式 | zip, tar, gz, tgz, 7z, rar, bz2, tbz2, xz, txz, z, lz, lzma, iso, jar, war, ear, a, ar | 文件头特征快速匹配（PK, ustar, 1F8B, BZh, 7z, Rar!, XZ, CD001, `!<arch>` 等） | 已支持类型识别（`DOCTOTEXT_PARSER_ARCHIVE`）；文档内嵌压缩包可通过 `doctotext_extractor_params_set_archive_parser_callback()` 交由上层递归解析 |
 
 > 架构设计说明：为何 DocToText 不处理压缩包解压？
 >
@@ -350,8 +370,9 @@ void parse_with_status(const char* path)
 # 极速跳过 OCR（纯文本文档也会按需懒跳过，无模型加载开销）
 ./doctotext-enh --no-ocr report.pdf
 
-# 360° 旋转纠偏 / 热切换模型规格（tiny | medium | high）
-./doctotext-enh --ocr-auto-rotate rotated_scan.png
+# 默认已开启 360° 旋转纠偏（可通过 --no-ocr-auto-rotate 关闭）；热切换模型规格（tiny | medium | high）
+./doctotext-enh rotated_scan.png
+./doctotext-enh --no-ocr-auto-rotate normal_scan.png
 ./doctotext-enh --ocr-profile=medium --ocr-models=/path/to/ppocr_v6 scan.pdf
 ```
 
