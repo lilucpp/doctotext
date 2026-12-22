@@ -78,6 +78,23 @@ resolve_tool() {
     exit 1
 }
 
+to_native_path() {
+    local p="$1"
+    if command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "${p}"
+    else
+        echo "${p}"
+    fi
+}
+
+resolve_cmake_tool() {
+    local p="$1"
+    if [[ "${p}" != *.exe && -f "${p}.exe" ]]; then
+        p="${p}.exe"
+    fi
+    to_native_path "${p}"
+}
+
 CC_BIN="$(resolve_tool "${CC:-}" gcc)"
 CXX_BIN="$(resolve_tool "${CXX:-}" g++)"
 AR_BIN="$(resolve_tool "${AR:-}" ar)"
@@ -100,14 +117,18 @@ trap cleanup EXIT
 build_libcharsetdetect() {
     echo "=== Building libcharsetdetect (${ARCH}) ==="
     git clone --depth 1 https://github.com/batterseapower/libcharsetdetect.git "${TMP_ROOT}/libcharsetdetect"
+    local csd_src_native
+    local csd_bld_native
+    csd_src_native="$(to_native_path "${TMP_ROOT}/libcharsetdetect")"
+    csd_bld_native="$(to_native_path "${TMP_ROOT}/libcharsetdetect/build")"
     local cmake_args=(
-        -S "${TMP_ROOT}/libcharsetdetect"
-        -B "${TMP_ROOT}/libcharsetdetect/build"
+        -S "${csd_src_native}"
+        -B "${csd_bld_native}"
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-        -DCMAKE_C_COMPILER="${CC_BIN}"
-        -DCMAKE_CXX_COMPILER="${CXX_BIN}"
-        -DCMAKE_AR="${AR_BIN}"
-        -DCMAKE_RANLIB="${RANLIB_BIN}"
+        -DCMAKE_C_COMPILER="$(resolve_cmake_tool "${CC_BIN}")"
+        -DCMAKE_CXX_COMPILER="$(resolve_cmake_tool "${CXX_BIN}")"
+        -DCMAKE_AR="$(resolve_cmake_tool "${AR_BIN}")"
+        -DCMAKE_RANLIB="$(resolve_cmake_tool "${RANLIB_BIN}")"
         -DCMAKE_C_FLAGS="-O2 -DWIN32"
         -DCMAKE_CXX_FLAGS="-O2 -std=gnu++14 -D_GLIBCXX_USE_CXX11_ABI=0 -DWIN32"
     )
@@ -120,7 +141,7 @@ build_libcharsetdetect() {
         cmake_args+=(-G "MSYS Makefiles")
     fi
     cmake "${cmake_args[@]}"
-    cmake --build "${TMP_ROOT}/libcharsetdetect/build" -j"${JOBS}"
+    cmake --build "${csd_bld_native}" -j"${JOBS}"
 
     local lib_file
     lib_file="$(find "${TMP_ROOT}/libcharsetdetect/build" -name "libcharsetdetect.a" | head -n 1)"
@@ -137,7 +158,8 @@ build_libcharsetdetect() {
 
 build_wv2() {
     ensure_libiconv
-    local iconv_inc="${REPO_ROOT}/3rdparty/libiconv/include"
+    local iconv_inc
+    iconv_inc="$(to_native_path "${REPO_ROOT}/3rdparty/libiconv/include")"
     echo "=== Building wv2 (${ARCH}) ==="
     git clone https://github.com/TidyHuang/WV2.git "${TMP_ROOT}/wv2"
     (
@@ -237,7 +259,8 @@ EOF
 
 build_htmlcxx() {
     ensure_libiconv
-    local iconv_inc="${REPO_ROOT}/3rdparty/libiconv/include"
+    local iconv_inc
+    iconv_inc="$(to_native_path "${REPO_ROOT}/3rdparty/libiconv/include")"
     echo "=== Building htmlcxx (${ARCH}) ==="
     local htmlcxx_tgz="${TMP_ROOT}/htmlcxx.tar.gz"
     if ! curl -s -f -L -A "Mozilla/5.0" --retry 2 "${MIRROR_BASE}/htmlcxx-0.85.tar.gz" -o "${htmlcxx_tgz}" && \
