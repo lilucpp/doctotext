@@ -110,13 +110,23 @@ ensure_libiconv() {
     fi
 }
 
+fetch_url() {
+    curl -s -f -L -A "Mozilla/5.0" --retry 2 "$1" -o "$2"
+}
+
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/doctotext-${ARCH}-deps.XXXXXX")"
 cleanup() { rm -rf "${TMP_ROOT}"; }
 trap cleanup EXIT
 
 build_libcharsetdetect() {
     echo "=== Building libcharsetdetect (${ARCH}) ==="
-    git clone --depth 1 https://github.com/batterseapower/libcharsetdetect.git "${TMP_ROOT}/libcharsetdetect"
+    local csd_tgz="${TMP_ROOT}/libcharsetdetect-1.0-src.tar.gz"
+    if fetch_url "${MIRROR_BASE}/libcharsetdetect-1.0-src.tar.gz" "${csd_tgz}"; then
+        mkdir -p "${TMP_ROOT}/libcharsetdetect"
+        tar -xzf "${csd_tgz}" --strip-components=1 -C "${TMP_ROOT}/libcharsetdetect"
+    else
+        git clone --depth 1 https://github.com/batterseapower/libcharsetdetect.git "${TMP_ROOT}/libcharsetdetect"
+    fi
     local csd_src_native
     local csd_bld_native
     csd_src_native="$(to_native_path "${TMP_ROOT}/libcharsetdetect")"
@@ -161,12 +171,18 @@ build_wv2() {
     local iconv_inc
     iconv_inc="$(to_native_path "${REPO_ROOT}/3rdparty/libiconv/include")"
     echo "=== Building wv2 (${ARCH}) ==="
-    git clone https://github.com/TidyHuang/WV2.git "${TMP_ROOT}/wv2"
-    (
-        cd "${TMP_ROOT}/wv2"
-        # Commit 89443c8 ("bypass 2000 series") introduces a fatal UAF/double-free in setupParser().
-        git -c user.name=ci -c user.email=ci@localhost revert --no-commit 89443c8641f737da0e6c18d7db3602a38bdd88e0
-    )
+    local wv2_tgz="${TMP_ROOT}/wv2-0.2.3_patched_4-src.tar.gz"
+    if fetch_url "${MIRROR_BASE}/wv2-0.2.3_patched_4-src.tar.gz" "${wv2_tgz}"; then
+        mkdir -p "${TMP_ROOT}/wv2"
+        tar -xzf "${wv2_tgz}" --strip-components=1 -C "${TMP_ROOT}/wv2"
+    else
+        git clone https://github.com/TidyHuang/WV2.git "${TMP_ROOT}/wv2"
+        (
+            cd "${TMP_ROOT}/wv2"
+            # Commit 89443c8 ("bypass 2000 series") introduces a fatal UAF/double-free in setupParser().
+            git -c user.name=ci -c user.email=ci@localhost revert --no-commit 89443c8641f737da0e6c18d7db3602a38bdd88e0
+        )
+    fi
 
     local iconv_const=1
     if "${CXX_BIN}" -x c++ -c - -I"${iconv_inc}" -o "${TMP_ROOT}/iconv_probe.o" >/dev/null 2>&1 << 'EOF'
@@ -263,9 +279,9 @@ build_htmlcxx() {
     iconv_inc="$(to_native_path "${REPO_ROOT}/3rdparty/libiconv/include")"
     echo "=== Building htmlcxx (${ARCH}) ==="
     local htmlcxx_tgz="${TMP_ROOT}/htmlcxx.tar.gz"
-    if ! curl -s -f -L -A "Mozilla/5.0" --retry 2 "${MIRROR_BASE}/htmlcxx-0.85.tar.gz" -o "${htmlcxx_tgz}" && \
-       ! curl -s -f -L -A "Mozilla/5.0" --retry 2 "https://downloads.sourceforge.net/project/htmlcxx/htmlcxx/0.85/htmlcxx-0.85.tar.gz" -o "${htmlcxx_tgz}" && \
-       ! curl -s -f -L -A "Mozilla/5.0" --retry 2 "https://deb.debian.org/debian/pool/main/h/htmlcxx/htmlcxx_0.87.orig.tar.gz" -o "${htmlcxx_tgz}"; then
+    if ! fetch_url "${MIRROR_BASE}/htmlcxx-0.85.tar.gz" "${htmlcxx_tgz}" && \
+       ! fetch_url "https://downloads.sourceforge.net/project/htmlcxx/htmlcxx/0.85/htmlcxx-0.85.tar.gz" "${htmlcxx_tgz}" && \
+       ! fetch_url "https://deb.debian.org/debian/pool/main/h/htmlcxx/htmlcxx_0.87.orig.tar.gz" "${htmlcxx_tgz}"; then
         echo "Error: Failed to download htmlcxx source tarball from all sources" >&2
         exit 1
     fi

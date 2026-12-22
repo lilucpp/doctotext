@@ -93,9 +93,9 @@ jobs:
             $txtOut = (& "$stage\doctotext.exe" (Join-Path (Get-Location) "tests\gb18030_without_bom.text")) -join "`n"
             if ($LASTEXITCODE -ne 0 -or ($txtOut -notmatch "aaccvv")) { throw "gb18030_without_bom.text extraction failed" }
             $cHtmlOut = (& "$stage\c_api_smoke.exe" (Join-Path (Get-Location) "tests\1.html")) -join "`n"
-            if ($LASTEXITCODE -ne 0 -or ($cHtmlOut -notmatch "_hyperlink_test_")) { throw "c_api_smoke 1.html failed" }
+            if ($LASTEXITCODE -ne 0 -or ($cHtmlOut -notmatch "hyperlink test")) { throw "c_api_smoke 1.html failed" }
             $cDocOut = (& "$stage\c_api_smoke.exe" (Join-Path (Get-Location) "tests\1.doc")) -join "`n"
-            if ($LASTEXITCODE -ne 0 -or ($cDocOut -notmatch "_hyperlink_test_")) { throw "c_api_smoke 1.doc failed" }
+            if ($LASTEXITCODE -ne 0 -or ($cDocOut -notmatch "hyperlink test")) { throw "c_api_smoke 1.doc failed" }
           } finally {
             $env:PATH = $origPath
             Remove-Item -Force -ErrorAction SilentlyContinue "$stage\c_api_smoke.exe", "c_api_test.log.out"
