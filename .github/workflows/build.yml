@@ -19,10 +19,16 @@ jobs:
           - arch: win64
             msystem: MINGW64
             toolchain: mingw-w64-x86_64-toolchain
+            cmake_pkg: mingw-w64-x86_64-cmake
+            ninja_pkg: mingw-w64-x86_64-ninja
+            cc: x86_64-w64-mingw32-gcc
             artifact: doctotext-windows-x64
           - arch: win32
             msystem: MINGW32
             toolchain: mingw-w64-i686-toolchain
+            cmake_pkg: mingw-w64-i686-cmake
+            ninja_pkg: mingw-w64-i686-ninja
+            cc: i686-w64-mingw32-gcc
             artifact: doctotext-windows-x86
     defaults:
       run:
@@ -35,12 +41,65 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: ${{ matrix.msystem }}
-          install: git base-devel ${{ matrix.toolchain }} doxygen unzip
+          install: git base-devel ${{ matrix.toolchain }} ${{ matrix.cmake_pkg }} ${{ matrix.ninja_pkg }} doxygen unzip
           update: true
+
+      - name: Restore Cached Windows 3rdparty C++ Libraries
+        id: cache-win-3rdparty
+        uses: actions/cache@v4
+        with:
+          path: |
+            3rdparty/libiconv
+            3rdparty/wv2
+            3rdparty/htmlcxx
+            3rdparty/libcharsetdetect
+          key: ${{ runner.os }}-${{ matrix.arch }}-win3rdparty-${{ hashFiles('scripts/build_3rdparty_win.sh', '3rdparty/Makefile') }}
 
       - name: Build doctotext
         run: |
+          chmod +x scripts/build_3rdparty_win.sh
+          if [[ "${{ steps.cache-win-3rdparty.outputs.cache-hit }}" == "true" ]]; then
+            touch -d "10 seconds ago" 3rdparty/libiconv
+            touch 3rdparty/wv2 3rdparty/htmlcxx 3rdparty/libcharsetdetect
+          else
+            ARCH=${{ matrix.arch }} ./scripts/build_3rdparty_win.sh
+          fi
           RUN_TESTS=0 ARCH=${{ matrix.arch }} make -j4
+
+      - name: Build C API smoke test
+        run: |
+          ${{ matrix.cc }} -O2 -o build/c_api_smoke.exe tests/c_api_test.c -Ibuild -Lbuild -ldoctotext
+
+      - name: Smoke Test Packaged Windows Binary (Stripped PATH)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path (Get-Location) "build"
+          $origPath = $env:PATH
+          try {
+            $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+            & "$stage\doctotext.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "doctotext.exe --version failed with $LASTEXITCODE" }
+            $docOut = (& "$stage\doctotext.exe" (Join-Path (Get-Location) "tests\1.doc")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($docOut -notmatch "_hyperlink_test_")) { throw "1.doc extraction failed" }
+            $htmlOut = (& "$stage\doctotext.exe" (Join-Path (Get-Location) "tests\1.html")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($htmlOut -notmatch "_hyperlink_test_")) { throw "1.html extraction failed" }
+            $pdfOut = (& "$stage\doctotext.exe" (Join-Path (Get-Location) "tests\1.pdf")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($pdfOut -notmatch "hyperlink test")) { throw "1.pdf extraction failed" }
+            $docxOut = (& "$stage\doctotext.exe" (Join-Path (Get-Location) "tests\1.docx")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($docxOut -notmatch "hyperlink test")) { throw "1.docx extraction failed" }
+            $emlOut = (& "$stage\doctotext.exe" (Join-Path (Get-Location) "tests\first.eml")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($emlOut -notmatch "Codility challenge")) { throw "first.eml extraction failed" }
+            $txtOut = (& "$stage\doctotext.exe" (Join-Path (Get-Location) "tests\gb18030_without_bom.text")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($txtOut -notmatch "aaccvv")) { throw "gb18030_without_bom.text extraction failed" }
+            $cHtmlOut = (& "$stage\c_api_smoke.exe" (Join-Path (Get-Location) "tests\1.html")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($cHtmlOut -notmatch "_hyperlink_test_")) { throw "c_api_smoke 1.html failed" }
+            $cDocOut = (& "$stage\c_api_smoke.exe" (Join-Path (Get-Location) "tests\1.doc")) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or ($cDocOut -notmatch "_hyperlink_test_")) { throw "c_api_smoke 1.doc failed" }
+          } finally {
+            $env:PATH = $origPath
+            Remove-Item -Force -ErrorAction SilentlyContinue "$stage\c_api_smoke.exe", "c_api_test.log.out"
+          }
 
       - name: Package artifacts
         shell: bash

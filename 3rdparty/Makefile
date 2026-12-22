@@ -144,10 +144,68 @@ libcharsetdetect:
 else
 
 ifeq ($(WIN),1)
-wv2_deps = libiconv
+ifneq ($(USE_PREBUILT_WIN_DEPS),1)
+
+WIN_TOOL_ENV = \
+	$(if $(filter-out default,$(origin CC)),CC="$(CC)",) \
+	$(if $(filter-out default,$(origin CXX)),CXX="$(CXX)",) \
+	$(if $(filter-out default,$(origin AR)),AR="$(AR)",) \
+	$(if $(filter-out default,$(origin RANLIB)),RANLIB="$(RANLIB)",)
+
+wv2: libiconv
+	ARCH=$(ARCH) $(WIN_TOOL_ENV) ../scripts/build_3rdparty_win.sh --only=wv2
+
+htmlcxx: libiconv
+	ARCH=$(ARCH) $(WIN_TOOL_ENV) ../scripts/build_3rdparty_win.sh --only=htmlcxx
+
+libcharsetdetect:
+	ARCH=$(ARCH) $(WIN_TOOL_ENV) ../scripts/build_3rdparty_win.sh --only=libcharsetdetect
+
 else
-wv2_deps =
+wv2_deps = libiconv
+
+wv2: $(wv2_deps) wv2-$(WV2_VERSION)-$(ARCH).tar.bz2 wv2-$(WV2_VERSION)-$(ARCH).tar.bz2.sha1 wv2-$(WV2_VERSION)-private_headers.tar.bz2 wv2-$(WV2_VERSION)-private_headers.tar.bz2.sha1
+	if [ -f wv2-$(WV2_VERSION)-$(ARCH).tar.bz2.sha1 ]; then sha1sum -c wv2-$(WV2_VERSION)-$(ARCH).tar.bz2.sha1 || true; fi
+	tar -xjvf wv2-$(WV2_VERSION)-$(ARCH).tar.bz2
+	if [ -f wv2-$(WV2_VERSION)-private_headers.tar.bz2.sha1 ]; then sha1sum -c wv2-$(WV2_VERSION)-private_headers.tar.bz2.sha1 || true; fi
+	tar -xjvf wv2-$(WV2_VERSION)-private_headers.tar.bz2
+	mv wv2-$(WV2_VERSION)-private_headers/*.h wv2/include/wv2/
+	rm -rf wv2-$(WV2_VERSION)-private_headers
+	touch wv2
+
+wv2-$(WV2_VERSION)-$(ARCH).tar.bz2:
+	$(call download_dep,$@)
+wv2-$(WV2_VERSION)-$(ARCH).tar.bz2.sha1:
+	$(call download_dep,$@)
+
+wv2-$(WV2_VERSION)-private_headers.tar.bz2:
+	$(call download_dep,$@)
+wv2-$(WV2_VERSION)-private_headers.tar.bz2.sha1:
+	$(call download_dep,$@)
+
+htmlcxx: htmlcxx-$(HTMLCXX_VERSION)-$(ARCH).tar.bz2 htmlcxx-$(HTMLCXX_VERSION)-$(ARCH).tar.bz2.sha1
+	if [ -f htmlcxx-$(HTMLCXX_VERSION)-$(ARCH).tar.bz2.sha1 ]; then sha1sum -c htmlcxx-$(HTMLCXX_VERSION)-$(ARCH).tar.bz2.sha1 || true; fi
+	tar -xjvf htmlcxx-$(HTMLCXX_VERSION)-$(ARCH).tar.bz2
+	touch htmlcxx
+
+htmlcxx-$(HTMLCXX_VERSION)-$(ARCH).tar.bz2:
+	$(call download_dep,$@)
+htmlcxx-$(HTMLCXX_VERSION)-$(ARCH).tar.bz2.sha1:
+	$(call download_dep,$@)
+
+libcharsetdetect: libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2 libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2.sha1
+	if [ -f libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2.sha1 ]; then sha1sum -c libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2.sha1 || true; fi
+	tar -xjvf libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2
+	touch libcharsetdetect
+
+libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2:
+	$(call download_dep,$@)
+libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2.sha1:
+	$(call download_dep,$@)
 endif
+else
+
+wv2_deps =
 
 wv2: $(wv2_deps) wv2-$(WV2_VERSION)-$(ARCH).tar.bz2 wv2-$(WV2_VERSION)-$(ARCH).tar.bz2.sha1 wv2-$(WV2_VERSION)-private_headers.tar.bz2 wv2-$(WV2_VERSION)-private_headers.tar.bz2.sha1
 	if [ -f wv2-$(WV2_VERSION)-$(ARCH).tar.bz2.sha1 ]; then sha1sum -c wv2-$(WV2_VERSION)-$(ARCH).tar.bz2.sha1 || true; fi
@@ -188,6 +246,7 @@ libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2:
 libcharsetdetect-$(LIBCHARSETDETECT_VERSION)-$(ARCH).tar.bz2.sha1:
 	$(call download_dep,$@)
 
+endif
 endif
 
 unzip: unzip101e/unzip.o
