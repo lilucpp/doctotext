@@ -21,6 +21,9 @@ class DocToTextUnzip
 		static void setUnzipCommand(const std::string& command);
 		bool open();
 		void close();
+		/// Registers an in-memory plaintext overlay entry (used after decrypting ODF manifest entries).
+		void setOverlayEntry(const std::string& file_name, const std::string& contents);
+		void clearOverlayEntries();
 		bool exists(const std::string& file_name) const;
 		bool read(const std::string& file_name, std::string* contents, int num_of_chars = 0) const;
 		/// Reads an archive entry using an optional ZIP password (NULL for unencrypted).

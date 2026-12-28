@@ -136,6 +136,10 @@ struct DocToTextUnzip::Implementation
 	bool m_from_memory_buffer;
 	const char* m_buffer;
 	size_t m_buffer_size;
+	std::map<std::string, std::string> m_overlay;
+	size_t m_overlay_chunk_offset;
+
+	Implementation() : m_overlay_chunk_offset(0) {}
 };
 
 DocToTextUnzip::DocToTextUnzip()
@@ -241,11 +245,26 @@ void DocToTextUnzip::close()
 		Impl->ArchiveFile = NULL;
 	}
 	Impl->m_directory.clear();
+	Impl->m_overlay.clear();
+	Impl->m_overlay_chunk_offset = 0;
 	Impl->m_opened_for_chunks = false;
+}
+
+void DocToTextUnzip::setOverlayEntry(const std::string& file_name, const std::string& contents)
+{
+	Impl->m_overlay[file_name] = contents;
+}
+
+void DocToTextUnzip::clearOverlayEntries()
+{
+	Impl->m_overlay.clear();
+	Impl->m_overlay_chunk_offset = 0;
 }
 
 bool DocToTextUnzip::exists(const std::string& file_name) const
 {
+	if (Impl->m_overlay.find(file_name) != Impl->m_overlay.end())
+		return true;
 	return (unzLocateFile(Impl->ArchiveFile, file_name.c_str(), CASESENSITIVITY) == UNZ_OK);
 }
 
@@ -258,6 +277,18 @@ bool DocToTextUnzip::read(const std::string& file_name, std::string* contents, i
 
 bool DocToTextUnzip::readWithPassword(const std::string& file_name, std::string* contents, const char* password, int num_of_chars) const
 {
+	if (password == NULL)
+	{
+		std::map<std::string, std::string>::const_iterator ov = Impl->m_overlay.find(file_name);
+		if (ov != Impl->m_overlay.end())
+		{
+			if (num_of_chars > 0 && ov->second.size() > static_cast<size_t>(num_of_chars))
+				contents->assign(ov->second, 0, static_cast<size_t>(num_of_chars));
+			else
+				*contents = ov->second;
+			return true;
+		}
+	}
 	#warning TODO: Add support for unzip command if Impl->m_from_memory_buffer == true
 	if (unzip_command != "" && Impl->m_from_memory_buffer == false && password == NULL)
 	{
@@ -503,10 +534,37 @@ bool DocToTextUnzip::readWithPassword(const std::string& file_name, std::string*
 void DocToTextUnzip::closeReadingFileForChunks() const
 {
 	Impl->m_opened_for_chunks = false;
+	Impl->m_overlay_chunk_offset = 0;
 }
 
 bool DocToTextUnzip::readChunk(const std::string& file_name, char* contents, int num_of_chars, int& readed) const
 {
+	if (num_of_chars < 0)
+		return false;
+	std::map<std::string, std::string>::const_iterator ov = Impl->m_overlay.find(file_name);
+	if (ov != Impl->m_overlay.end())
+	{
+		if (!Impl->m_opened_for_chunks)
+		{
+			Impl->m_opened_for_chunks = true;
+			Impl->m_overlay_chunk_offset = 0;
+		}
+		const size_t total = ov->second.size();
+		const size_t remaining = (total > Impl->m_overlay_chunk_offset) ? (total - Impl->m_overlay_chunk_offset) : 0;
+		const size_t want = static_cast<size_t>(num_of_chars);
+		const size_t to_copy = remaining < want ? remaining : want;
+		if (to_copy > 0)
+			std::memcpy(contents, ov->second.data() + Impl->m_overlay_chunk_offset, to_copy);
+		contents[to_copy] = '\0';
+		readed = static_cast<int>(to_copy);
+		Impl->m_overlay_chunk_offset += to_copy;
+		if (readed < num_of_chars)
+		{
+			Impl->m_opened_for_chunks = false;
+			Impl->m_overlay_chunk_offset = 0;
+		}
+		return true;
+	}
 	if (Impl->m_opened_for_chunks == false)
 	{
 		int res;
@@ -558,6 +616,12 @@ bool DocToTextUnzip::readChunk(const std::string& file_name, std::string* conten
 
 bool DocToTextUnzip::getFileSize(const std::string& file_name, unsigned long& file_size) const
 {
+	std::map<std::string, std::string>::const_iterator ov = Impl->m_overlay.find(file_name);
+	if (ov != Impl->m_overlay.end())
+	{
+		file_size = static_cast<unsigned long>(ov->second.size());
+		return true;
+	}
 	int res;
 	unz_file_info file_info;
 	if (Impl->m_directory.size() > 0)

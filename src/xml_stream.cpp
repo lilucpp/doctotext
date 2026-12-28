@@ -85,13 +85,18 @@ XmlStream::XmlStream(const std::string &xml, bool manage_xml_parser, int xml_par
 			impl->m_badbit = true;
 			return;
 		}
-		if (xmlTextReaderRead(impl->m_reader) != 1)
+		do
 		{
-			xmlFreeTextReader(impl->m_reader);
-			impl->m_reader = NULL;
-			impl->m_badbit = true;
-			return;
+			if (xmlTextReaderRead(impl->m_reader) != 1)
+			{
+				xmlFreeTextReader(impl->m_reader);
+				impl->m_reader = NULL;
+				impl->m_badbit = true;
+				return;
+			}
 		}
+		while (xmlTextReaderNodeType(impl->m_reader) != XML_READER_TYPE_ELEMENT &&
+		       xmlTextReaderDepth(impl->m_reader) == 0);
 		#ifdef XML_STREAM_DEBUG
 			std::cerr << "# read. type=" << xmlTextReaderNodeType(impl->m_reader) << ", depth=" << xmlTextReaderDepth(impl->m_reader) << ", name=" << (char*)xmlTextReaderConstLocalName(impl->m_reader) << "\n";
 		#endif
@@ -170,7 +175,9 @@ void XmlStream::levelDown()
 		std::cerr << "# levelDown(). curr_depth=" << impl->m_curr_depth << "\n";
 	#endif
 	#warning TODO: <a></a> is not empty according to xmlTextReaderIsEmptyElement(). Check if it is a problem.
-	if (xmlTextReaderIsEmptyElement(impl->m_reader) != 0)
+	int node_type = xmlTextReaderNodeType(impl->m_reader);
+	if (node_type != XML_READER_TYPE_ELEMENT ||
+	    xmlTextReaderIsEmptyElement(impl->m_reader) != 0)
 	{
 		impl->m_badbit = true;
 		#ifdef XML_STREAM_DEBUG

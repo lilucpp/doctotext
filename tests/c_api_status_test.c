@@ -99,6 +99,16 @@ static int assert_failure_status(const char* label,
 	return 1;
 }
 
+static const char* DOCTOTEXT_CALL odf_weak_pw_cb(const char* file_hint, int attempt_index, void* user_data)
+{
+	static const char* kPool[] = { "wrongpw", "123456", "secret123" };
+	(void)file_hint;
+	(void)user_data;
+	if (attempt_index < 0 || attempt_index >= (int)(sizeof(kPool) / sizeof(kPool[0])))
+		return NULL;
+	return kPool[attempt_index];
+}
+
 int main(void)
 {
 	const char* log_path = "c_api_status_test.log.out";
@@ -321,6 +331,113 @@ int main(void)
 			return 1;
 
 		printf("PASS: archive sniffing/rejection (no fallback) & standalone image without callback\n");
+	}
+
+	/* 7. Encrypted ODF (.odt/.ods/.odp/.odg) probe, wrong password, explicit password (file & buffer), callback, metadata */
+	{
+		struct OdfCase {
+			const char* path;
+			const char* password;
+			const char* expected;
+		} odf_cases[] = {
+			{ "encrypted/test_odf_aes256_sha256.odt", "123456", "ODF_AES256_ODT_OK" },
+			{ "encrypted/test_odf_aes256_sha256.ods", "123456", "ODF_AES256_ODS_OK" },
+			{ "encrypted/test_odf_aes256_sha256.odp", "123456", "ODF_AES256_ODP_OK" },
+			{ "encrypted/test_odf_aes256_sha256.odg", "123456", "ODF_AES256_ODG_OK" },
+			{ "encrypted/test_odf_aes128_sha1.odt", "secret123", "ODF_AES128_SHA1_OK" }
+		};
+		size_t n_odf = sizeof(odf_cases) / sizeof(odf_cases[0]);
+		size_t i;
+		DocToTextExtractorParams* odf_params = doctotext_create_extractor_params();
+		doctotext_extractor_params_set_formatting_style(odf_params, fmt);
+		doctotext_extractor_params_set_log_file(odf_params, log_path);
+
+		for (i = 0; i < n_odf; ++i)
+		{
+			doctotext_parser_type ptype = DOCTOTEXT_PARSER_AUTO;
+			int is_enc = 0;
+			if (!doctotext_probe_file(odf_cases[i].path, &ptype, &is_enc) ||
+			    ptype != DOCTOTEXT_PARSER_ODF_OOXML || is_enc != 1)
+			{
+				fprintf(stderr, "FAIL [%s probe]: ptype=%d enc=%d\n", odf_cases[i].path, ptype, is_enc);
+				doctotext_free_extractor_params(odf_params);
+				return 1;
+			}
+
+			/* Wrong password -> ENCRYPTED */
+			doctotext_extractor_params_set_password_callback(odf_params, NULL, NULL);
+			doctotext_extractor_params_set_password(odf_params, "wrongpass");
+			exc = NULL;
+			status = DOCTOTEXT_STATUS_OK;
+			data = doctotext_process_file_ex(odf_cases[i].path, odf_params, &status, &exc);
+			if (!assert_failure_status(odf_cases[i].path, data, status, DOCTOTEXT_STATUS_ENCRYPTED, exc, 1))
+			{
+				doctotext_free_extractor_params(odf_params);
+				return 1;
+			}
+
+			/* Correct password (file) -> OK */
+			doctotext_extractor_params_set_password(odf_params, odf_cases[i].password);
+			exc = NULL;
+			status = DOCTOTEXT_STATUS_ERROR;
+			data = doctotext_process_file_ex(odf_cases[i].path, odf_params, &status, &exc);
+			if (!assert_ok_text(odf_cases[i].path, data, status, exc, odf_cases[i].expected))
+			{
+				doctotext_free_extractor_params(odf_params);
+				return 1;
+			}
+
+			/* Correct password (buffer) -> OK */
+			if (!read_entire_file(odf_cases[i].path, &buf, &buf_size))
+			{
+				fprintf(stderr, "FAIL: could not read ODF fixture %s\n", odf_cases[i].path);
+				doctotext_free_extractor_params(odf_params);
+				return 1;
+			}
+			exc = NULL;
+			status = DOCTOTEXT_STATUS_ERROR;
+			data = doctotext_process_file_from_buffer_ex(buf, buf_size, odf_params, &status, &exc);
+			free(buf);
+			buf = NULL;
+			if (!assert_ok_text("odf_buffer_explicit_pw", data, status, exc, odf_cases[i].expected))
+			{
+				doctotext_free_extractor_params(odf_params);
+				return 1;
+			}
+
+			/* Weak password callback -> OK */
+			doctotext_extractor_params_set_password(odf_params, NULL);
+			doctotext_extractor_params_set_password_callback(odf_params, &odf_weak_pw_cb, NULL);
+			exc = NULL;
+			status = DOCTOTEXT_STATUS_ERROR;
+			data = doctotext_process_file_ex(odf_cases[i].path, odf_params, &status, &exc);
+			if (!assert_ok_text("odf_weak_pw_callback", data, status, exc, odf_cases[i].expected))
+			{
+				doctotext_free_extractor_params(odf_params);
+				return 1;
+			}
+			printf("PASS: ODF decrypt (%s)\n", odf_cases[i].path);
+		}
+
+		/* Encrypted ODF metadata extraction -> OK */
+		doctotext_extractor_params_set_password_callback(odf_params, NULL, NULL);
+		doctotext_extractor_params_set_password(odf_params, "123456");
+		exc = NULL;
+		DocToTextMetadata* meta = doctotext_extract_metadata("encrypted/test_odf_aes256_sha256.odt", odf_params, &exc);
+		if (!meta || exc != NULL ||
+		    !doctotext_metadata_author(meta) ||
+		    strcmp(doctotext_metadata_author(meta), "OdfUnitTester") != 0)
+		{
+			fprintf(stderr, "FAIL [odf_encrypted_metadata]: meta=%p author=%s\n",
+			        (void*)meta, (meta && doctotext_metadata_author(meta)) ? doctotext_metadata_author(meta) : "(null)");
+			if (meta) doctotext_free_metadata(meta);
+			if (exc) doctotext_free_exception(exc);
+			doctotext_free_extractor_params(odf_params);
+			return 1;
+		}
+		doctotext_free_metadata(meta);
+		doctotext_free_extractor_params(odf_params);
+		printf("PASS: encrypted ODF metadata extraction\n");
 	}
 
 	doctotext_free_formatting_style(fmt);

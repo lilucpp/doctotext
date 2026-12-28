@@ -46,6 +46,7 @@
 #include <map>
 #include "metadata.h"
 #include "misc.h"
+#include "odf_decrypt.h"
 #include "oshared.h"
 #include <set>
 #include <stdlib.h>
@@ -1139,10 +1140,17 @@ string ODFOOXMLParser::plainText(XmlParseMode mode, FormattingStyle& options)
 		setError(true);
 		return "";
 	}
-	if (has_odf_encryption_manifest(zipfile))
+	bool odf_needs_pw = false;
+	bool odf_unsupported = false;
+	if (!doctotext_odf::decryptOdfEntriesIfNeeded(
+	        zipfile, extended_impl->m_has_password, extended_impl->m_password,
+	        odf_needs_pw, doctotext_odf::ODF_DECRYPT_DOCUMENT, &odf_unsupported))
 	{
-		getLogStream() << "ODF file is encrypted and requires a password.\n";
-		setEncrypted(true);
+		if (odf_unsupported)
+			getLogStream() << "Unsupported ODF encryption algorithm.\n";
+		else if (odf_needs_pw)
+			getLogStream() << "ODF file is encrypted and requires a password.\n";
+		setEncrypted(odf_needs_pw);
 		setError(true);
 		zipfile.close();
 		return "";
@@ -1566,9 +1574,12 @@ Metadata ODFOOXMLParser::metaData()
 		setError(true);
 		return meta;
 	}
-	if (has_odf_encryption_manifest(zipfile))
+	bool odf_needs_pw = false;
+	if (!doctotext_odf::decryptOdfEntriesIfNeeded(
+	        zipfile, extended_impl->m_has_password, extended_impl->m_password,
+	        odf_needs_pw, doctotext_odf::ODF_DECRYPT_METADATA_ONLY))
 	{
-		setEncrypted(true);
+		setEncrypted(odf_needs_pw);
 		setError(true);
 		zipfile.close();
 		return meta;

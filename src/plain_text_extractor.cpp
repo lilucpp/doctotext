@@ -1263,6 +1263,8 @@ struct PlainTextExtractor::Implementation
 			odfooxml.setLogStream(*m_log_stream);
 		if (!m_manage_xml_parser)
 			odfooxml.setManageXmlParser(false);
+		if (m_has_password)
+			odfooxml.setPassword(m_password);
 		*m_log_stream << "Using ODF/OOXML parser.\n";
 		metadata = odfooxml.metaData();
 		if (odfooxml.encrypted())

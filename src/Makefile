@@ -13,7 +13,7 @@ OBJECTS = doctotext.o $(COMMON_OBJECTS)
 LIB_OBJECTS = doctotext_c_api.o $(COMMON_OBJECTS)
 ALL_OBJECTS = doctotext.o doctotext_c_api.o $(COMMON_OBJECTS)
 
-HEADERS = ../version.h data_stream.h doc_parser.h embedded_object_extractor.h exception.h html_parser.h iwork_parser.h iwork_iwa_parser.h metadata.h oshared.h rtf_parser.h odf_ooxml_parser.h misc.h \
+HEADERS = ../version.h data_stream.h doc_parser.h embedded_object_extractor.h exception.h html_parser.h iwork_parser.h iwork_iwa_parser.h metadata.h odf_decrypt.h oshared.h rtf_parser.h odf_ooxml_parser.h misc.h \
 	xml_fixer.h doctotext_unzip.h pdf_parser.h ppt_parser.h xls_parser.h xlsb_parser.h thread_safe_ole_storage.h thread_safe_ole_stream_reader.h txt_parser.h \
 	attachment.h eml_parser.h variant.h doctotext_c_api.h odfxml_parser.h xml_stream.h common_xml_document_parser.h ofd_parser.h uof_parser.h xps_parser.h officexml_parser.h cebx_parser.h xml_dom_utils.h
 
