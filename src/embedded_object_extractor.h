@@ -1,6 +1,7 @@
 #ifndef DOCTOTEXT_EMBEDDED_OBJECT_EXTRACTOR_H
 #define DOCTOTEXT_EMBEDDED_OBJECT_EXTRACTOR_H
 
+#include "attachment.h"
 #include "formatting_style.h"
 #include "plain_text_extractor.h"
 #include <cstddef>
@@ -16,6 +17,7 @@ namespace doctotext
 	static const int kMaxEmbedDepth = 10;
 	static const int kMaxEmbedCount = 20;
 	static const size_t kMaxEmbedBytes = 64ULL * 1024ULL * 1024ULL;
+	static const size_t kMaxCollectedAttachments = 64u;
 
 	struct EmbeddedExtractionContext
 	{
@@ -38,6 +40,10 @@ namespace doctotext
 		std::string password;
 		PasswordCallback password_callback;
 		void* password_user_data;
+		std::vector<Attachment>* attachments;
+		std::string source_path;
+		std::string original_path;
+		bool suppress_top_attachment;
 
 		EmbeddedExtractionContext()
 			: depth(0),
@@ -56,7 +62,9 @@ namespace doctotext
 			  is_archive_boundary(false),
 			  has_password(false),
 			  password_callback(NULL),
-			  password_user_data(NULL)
+			  password_user_data(NULL),
+			  attachments(NULL),
+			  suppress_top_attachment(false)
 		{
 		}
 
@@ -86,7 +94,58 @@ namespace doctotext
 				explicit ScopedDepth(EmbeddedExtractionContext& ctx) : m_ctx(ctx) { ++m_ctx.depth; }
 				~ScopedDepth() { --m_ctx.depth; }
 		};
+
+		/// RAII guard for container source_path / original_path provenance metadata.
+		class ScopedSourceMeta
+		{
+			private:
+				EmbeddedExtractionContext& m_ctx;
+				std::string m_prev_source_path;
+				std::string m_prev_original_path;
+			public:
+				ScopedSourceMeta(EmbeddedExtractionContext& ctx,
+				                 const std::string& src_path,
+				                 const std::string& orig_path)
+					: m_ctx(ctx),
+					  m_prev_source_path(ctx.source_path),
+					  m_prev_original_path(ctx.original_path)
+				{
+					m_ctx.source_path = src_path;
+					m_ctx.original_path = orig_path;
+				}
+				~ScopedSourceMeta()
+				{
+					m_ctx.source_path = m_prev_source_path;
+					m_ctx.original_path = m_prev_original_path;
+				}
+		};
+
+		/// RAII guard to suppress duplicate recording when caller already tracks the outer Attachment.
+		class ScopedSuppressTopAttachment
+		{
+			private:
+				EmbeddedExtractionContext& m_ctx;
+				bool m_prev;
+			public:
+				explicit ScopedSuppressTopAttachment(EmbeddedExtractionContext& ctx, bool suppress = true)
+					: m_ctx(ctx), m_prev(ctx.suppress_top_attachment)
+				{
+					m_ctx.suppress_top_attachment = suppress;
+				}
+				~ScopedSuppressTopAttachment() { m_ctx.suppress_top_attachment = m_prev; }
+		};
 	};
+
+	/// Enriches an Attachment with sha256, size, category, source_path, original_path, depth, parsed_as_text, encrypted.
+	void enrichAttachmentMetadata(Attachment& att,
+	                              const unsigned char* data,
+	                              size_t size,
+	                              const std::string& category,
+	                              const std::string& source_path,
+	                              const std::string& original_path,
+	                              size_t depth,
+	                              bool parsed_as_text,
+	                              bool encrypted);
 
 	/// Checks if an arbitrary buffer looks like plain text (UTF-8 / UTF-16 BOM / ASCII) rather than binary noise.
 	bool isTextLikeBuffer(const unsigned char* data, size_t size);

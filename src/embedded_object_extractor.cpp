@@ -1,8 +1,10 @@
 #include "embedded_object_extractor.h"
 
+#include "charsetdetect.h"
 #include "doc_parser.h"
 #include "doctotext_unzip.h"
 #include "misc.h"
+#include "poppler_decrypt.h"
 #include "ppt_parser.h"
 #include "thread_safe_ole_storage.h"
 #include "thread_safe_ole_stream_reader.h"
@@ -12,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <wv2/textconverter.h>
 #include <zlib.h>
 
 namespace doctotext
@@ -44,6 +47,201 @@ namespace
 		if (pos == std::string::npos)
 			return path;
 		return path.substr(pos + 1);
+	}
+
+	std::string sanitizeStreamName(const std::string& name)
+	{
+		std::string out;
+		out.reserve(name.size());
+		for (size_t i = 0; i < name.size(); ++i)
+		{
+			unsigned char c = static_cast<unsigned char>(name[i]);
+			if (c >= 0x20u)
+				out.push_back(static_cast<char>(c));
+		}
+		return out;
+	}
+
+	std::string joinSourcePath(const std::string& base, const std::string& leaf)
+	{
+		std::string clean_leaf = sanitizeStreamName(leaf);
+		if (base.empty())
+			return clean_leaf;
+		if (clean_leaf.empty())
+			return base;
+		return base + "/" + clean_leaf;
+	}
+
+	bool isValidUtf8Str(const std::string& s)
+	{
+		const size_t n = s.size();
+		for (size_t i = 0; i < n; )
+		{
+			unsigned char b0 = static_cast<unsigned char>(s[i]);
+			if (b0 <= 0x7Fu)
+			{
+				++i;
+			}
+			else if ((b0 & 0xE0u) == 0xC0u)
+			{
+				if (b0 < 0xC2u || i + 1 >= n)
+					return false;
+				unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+				if ((b1 & 0xC0u) != 0x80u)
+					return false;
+				i += 2;
+			}
+			else if ((b0 & 0xF0u) == 0xE0u)
+			{
+				if (i + 2 >= n)
+					return false;
+				unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+				unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+				if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u)
+					return false;
+				if (b0 == 0xE0u && b1 < 0xA0u)
+					return false;
+				if (b0 == 0xEDu && b1 >= 0xA0u)
+					return false;
+				i += 3;
+			}
+			else if ((b0 & 0xF8u) == 0xF0u)
+			{
+				if (b0 > 0xF4u || i + 3 >= n)
+					return false;
+				unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+				unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+				unsigned char b3 = static_cast<unsigned char>(s[i + 3]);
+				if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u)
+					return false;
+				if (b0 == 0xF0u && b1 < 0x90u)
+					return false;
+				if (b0 == 0xF4u && b1 > 0x8Fu)
+					return false;
+				i += 4;
+			}
+			else
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool tryConvertCodepageToUtf8(const std::string& raw, const char* charset, std::string& out_utf8)
+	{
+		if (!charset || !*charset)
+			return false;
+		wvWare::TextConverter tc(charset);
+		if (!tc.isOk())
+			return false;
+		wvWare::UString ustr = tc.convert(raw);
+		std::string utf8 = ustring_to_string(ustr);
+		if (utf8.empty() || !isValidUtf8Str(utf8))
+			return false;
+		out_utf8 = utf8;
+		return true;
+	}
+
+	bool looksLikeGbkHighPairs(const std::string& raw)
+	{
+		const size_t n = raw.size();
+		bool has_pair = false;
+		for (size_t i = 0; i < n; )
+		{
+			unsigned char b0 = static_cast<unsigned char>(raw[i]);
+			if (b0 <= 0x7Fu)
+			{
+				++i;
+			}
+			else if (b0 >= 0x81u && b0 <= 0xFEu && i + 1 < n)
+			{
+				unsigned char b1 = static_cast<unsigned char>(raw[i + 1]);
+				if (b1 < 0x80u || b1 > 0xFEu)
+					return false;
+				has_pair = true;
+				i += 2;
+			}
+			else
+			{
+				return false;
+			}
+		}
+		return has_pair;
+	}
+
+	std::string normalizeToUtf8(const std::string& raw)
+	{
+		if (raw.empty() || isValidUtf8Str(raw))
+			return raw;
+
+		std::string detected_charset;
+		if (raw.size() >= 32)
+		{
+			csd_t csd = csd_open();
+			if (csd != reinterpret_cast<csd_t>(-1))
+			{
+				csd_consider(csd, raw.data(), static_cast<int>(raw.size()));
+				const char* cs = csd_close(csd);
+				if (cs != NULL)
+					detected_charset = cs;
+			}
+		}
+
+		std::string utf8;
+		if (looksLikeGbkHighPairs(raw) && tryConvertCodepageToUtf8(raw, "GB18030", utf8))
+			return utf8;
+		if (!detected_charset.empty() &&
+		    tryConvertCodepageToUtf8(raw, detected_charset.c_str(), utf8))
+			return utf8;
+		if (tryConvertCodepageToUtf8(raw, "CP1252", utf8))
+			return utf8;
+		if (tryConvertCodepageToUtf8(raw, "GB18030", utf8))
+			return utf8;
+		return raw;
+	}
+
+	std::string computeSha256Hex(const unsigned char* data, size_t size)
+	{
+		unsigned char dig[32];
+		static const unsigned char kEmpty = 0;
+		poppler_sha256((data && size > 0) ? data : &kEmpty, size, dig);
+		static const char kHex[] = "0123456789abcdef";
+		std::string out(64, '0');
+		for (size_t i = 0; i < 32; ++i)
+		{
+			out[i * 2] = kHex[(dig[i] >> 4) & 0x0Fu];
+			out[i * 2 + 1] = kHex[dig[i] & 0x0Fu];
+		}
+		return out;
+	}
+
+	bool canRecordAttachment(const EmbeddedExtractionContext& ctx)
+	{
+		return ctx.formatting.collect_embedded_attachments != EMBEDDED_ATTACHMENTS_OFF &&
+		       ctx.attachments != NULL &&
+		       ctx.attachments->size() < kMaxCollectedAttachments;
+	}
+
+	size_t appendAttachmentRecord(EmbeddedExtractionContext& ctx,
+	                              const std::string& file_name,
+	                              const unsigned char* data,
+	                              size_t size,
+	                              const std::string& category,
+	                              bool parsed_as_text,
+	                              bool encrypted)
+	{
+		std::string clean_name = normalizeToUtf8(file_name);
+		if (clean_name.empty())
+			clean_name = !ctx.source_path.empty() ? baseFileName(ctx.source_path) : "embedded_object";
+		Attachment att(clean_name);
+		if (data != NULL && size > 0)
+			att.setBinaryContent(std::string(reinterpret_cast<const char*>(data), size));
+		enrichAttachmentMetadata(
+			att, data, size, category, ctx.source_path, ctx.original_path,
+			static_cast<size_t>(ctx.depth), parsed_as_text, encrypted);
+		ctx.attachments->push_back(att);
+		return ctx.attachments->size() - 1;
 	}
 
 	void appendExtractedBlock(std::string& dst, const std::string& block)
@@ -407,7 +605,8 @@ namespace
 	                             size_t size,
 	                             size_t max_bytes,
 	                             std::string& out_name,
-	                             std::vector<unsigned char>& out_payload)
+	                             std::vector<unsigned char>& out_payload,
+	                             std::string* out_original_path = NULL)
 	{
 		// Minimum Ole10Native Package layout: 4B totalSize + 2B flags1(0x0002) + 2 NUL strings + 4B flags2/unknown + 4B cmdLen + 4B dataSize
 		if (size < 20 || readU16LE(data + 4) != 0x0002u)
@@ -439,11 +638,77 @@ namespace
 			return false;
 
 		out_payload.assign(data + pos, data + pos + data_size);
-		std::string clean_label = baseFileName(label);
-		std::string clean_path = baseFileName(file_path);
+		std::string utf8_label = normalizeToUtf8(label);
+		std::string utf8_path = normalizeToUtf8(file_path);
+		std::string clean_label = baseFileName(utf8_label);
+		std::string clean_path = baseFileName(utf8_path);
 		out_name = !clean_label.empty() ? clean_label : clean_path;
+		if (out_original_path)
+			*out_original_path = !utf8_path.empty() ? utf8_path : utf8_label;
 		return true;
 	}
+
+	bool parseOle10NativeWithOrigin(const unsigned char* data,
+	                                size_t size,
+	                                size_t max_bytes,
+	                                std::string& out_name,
+	                                std::vector<unsigned char>& out_payload,
+	                                std::string* out_original_path)
+	{
+		out_name.clear();
+		out_payload.clear();
+		if (out_original_path)
+			out_original_path->clear();
+		if (!data || size < 8 || size > max_bytes)
+			return false;
+
+		uint32_t total_size = readU32LE(data);
+		if (total_size == 0 || total_size > max_bytes)
+			return false;
+
+		if (total_size >= 12 && parseOle10NativePackage(data, size, max_bytes, out_name, out_payload, out_original_path))
+			return true;
+
+		// Direct OLE1 server payload layout (e.g. PBrush BMP: 4B native_data_size + raw BM... bytes).
+		if (total_size <= size - 4)
+		{
+			const unsigned char* raw = data + 4;
+			std::string raw_name;
+			if (detectRawOle10NativeName(raw, total_size, raw_name))
+			{
+				out_payload.assign(raw, raw + total_size);
+				out_name = raw_name;
+				return true;
+			}
+		}
+		return false;
+	}
+}
+
+void enrichAttachmentMetadata(Attachment& att,
+                              const unsigned char* data,
+                              size_t size,
+                              const std::string& category,
+                              const std::string& source_path,
+                              const std::string& original_path,
+                              size_t depth,
+                              bool parsed_as_text,
+                              bool encrypted)
+{
+	if (!att.hasField("size"))
+		att.addField("size", Variant(size));
+	if (!att.hasField("sha256"))
+		att.addField("sha256", Variant(computeSha256Hex(data, size)));
+	if (!category.empty() && !att.hasField("category"))
+		att.addField("category", Variant(category));
+	if (!source_path.empty() && !att.hasField("source_path"))
+		att.addField("source_path", Variant(source_path));
+	if (!original_path.empty() && !att.hasField("original_path"))
+		att.addField("original_path", Variant(original_path));
+	if (!att.hasField("depth"))
+		att.addField("depth", Variant(depth));
+	att.addField("parsed_as_text", Variant(std::string(parsed_as_text ? "1" : "0")));
+	att.addField("encrypted", Variant(std::string(encrypted ? "1" : "0")));
 }
 
 bool isTextLikeBuffer(const unsigned char* data, size_t size)
@@ -472,31 +737,7 @@ bool parseOle10Native(const unsigned char* data,
                       std::string& out_name,
                       std::vector<unsigned char>& out_payload)
 {
-	out_name.clear();
-	out_payload.clear();
-	if (!data || size < 8 || size > max_bytes)
-		return false;
-
-	uint32_t total_size = readU32LE(data);
-	if (total_size == 0 || total_size > max_bytes)
-		return false;
-
-	if (total_size >= 12 && parseOle10NativePackage(data, size, max_bytes, out_name, out_payload))
-		return true;
-
-	// Direct OLE1 server payload layout (e.g. PBrush BMP: 4B native_data_size + raw BM... bytes).
-	if (total_size <= size - 4)
-	{
-		const unsigned char* raw = data + 4;
-		std::string raw_name;
-		if (detectRawOle10NativeName(raw, total_size, raw_name))
-		{
-			out_payload.assign(raw, raw + total_size);
-			out_name = raw_name;
-			return true;
-		}
-	}
-	return false;
+	return parseOle10NativeWithOrigin(data, size, max_bytes, out_name, out_payload, NULL);
 }
 
 bool looksLikeZlibHeader(const unsigned char* p, size_t len)
@@ -574,7 +815,16 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 	}
 
 	EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
-	EmbeddedExtractionContext::ScopedDepth depth_guard(tls_scope.context());
+	EmbeddedExtractionContext& active_ctx = tls_scope.context();
+	const bool suppress_self = active_ctx.suppress_top_attachment;
+	active_ctx.suppress_top_attachment = false;
+	const std::string fallback_src = active_ctx.source_path.empty() ? sanitizeStreamName(hint_name) : active_ctx.source_path;
+	EmbeddedExtractionContext::ScopedSourceMeta src_guard(active_ctx, fallback_src, active_ctx.original_path);
+	EmbeddedExtractionContext::ScopedDepth depth_guard(active_ctx);
+
+	const int att_mode = active_ctx.formatting.collect_embedded_attachments;
+	const bool collect_all = (!suppress_self && att_mode == EMBEDDED_ATTACHMENTS_ALL && canRecordAttachment(active_ctx));
+	const bool collect_unparsed = (!suppress_self && att_mode == EMBEDDED_ATTACHMENTS_UNPARSED_ONLY && canRecordAttachment(active_ctx));
 
 	try
 	{
@@ -612,21 +862,31 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 		{
 			if (!ctx.archive_callback)
 			{
+				if (collect_all || collect_unparsed)
+					appendAttachmentRecord(active_ctx, hint_name, data, size, "archive", false, false);
 				if (ctx.verbose_logging && ctx.log_stream)
 					*ctx.log_stream << "Skipping archive embedded object (" << hint_name << ").\n";
 				return false;
 			}
 			++ctx.extracted_count;
+			size_t arch_att_idx = static_cast<size_t>(-1);
+			if (collect_all)
+				arch_att_idx = appendAttachmentRecord(active_ctx, hint_name, data, size, "archive", false, false);
 			EmbeddedExtractionContext archive_sub_ctx = ctx;
 			archive_sub_ctx.depth = tls_scope.context().depth;
 			archive_sub_ctx.extracted_count = 0;
 			archive_sub_ctx.is_archive_boundary = true;
+			archive_sub_ctx.attachments = NULL;
 			EmbeddedExtractionContext::ScopedContext archive_tls_scope(archive_sub_ctx, true);
 			std::string arch_text = ctx.archive_callback(
 				hint_name.empty() ? "embedded_archive" : hint_name,
 				reinterpret_cast<const char*>(data),
 				size,
 				ctx.archive_user_data);
+			if (arch_att_idx != static_cast<size_t>(-1) && active_ctx.attachments && arch_att_idx < active_ctx.attachments->size())
+				(*active_ctx.attachments)[arch_att_idx].addField("parsed_as_text", Variant(std::string(!arch_text.empty() ? "1" : "0")));
+			else if (collect_unparsed && arch_text.empty() && canRecordAttachment(active_ctx))
+				appendAttachmentRecord(active_ctx, hint_name, data, size, "archive", false, false);
 			appendExtractedBlock(out_text, arch_text);
 			return !arch_text.empty();
 		}
@@ -636,13 +896,19 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 		    (sniffed && content_type == PlainTextExtractor::PARSER_IMAGE))
 		{
 			if (!ctx.image_callback || !ctx.formatting.parse_document_images)
+			{
+				if (collect_all || collect_unparsed)
+					appendAttachmentRecord(active_ctx, hint_name, data, size, "image", false, false);
 				return false;
+			}
 			++ctx.extracted_count;
 			std::string img_text = ctx.image_callback(
 				hint_name.empty() ? "embedded_image" : hint_name,
 				reinterpret_cast<const char*>(data),
 				size,
 				ctx.image_user_data);
+			if (collect_all)
+				appendAttachmentRecord(active_ctx, hint_name, data, size, "image", !img_text.empty(), false);
 			appendExtractedBlock(out_text, img_text);
 			return !img_text.empty();
 		}
@@ -660,9 +926,17 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 		                      content_type != PlainTextExtractor::PARSER_IMAGE);
 		bool can_try_txt = !has_binary_doc_magic && !can_try_sniff && isTextLikeBuffer(data, size);
 		if (!can_try_ext && !can_try_sniff && !can_try_txt)
+		{
+			if (collect_all || collect_unparsed)
+				appendAttachmentRecord(active_ctx, hint_name, data, size, "binary", false, false);
 			return false;
+		}
 
 		++ctx.extracted_count;
+		const std::string category = (!can_try_ext && !can_try_sniff && can_try_txt) ? "text" : "document";
+		size_t att_idx = static_cast<size_t>(-1);
+		if (collect_all)
+			att_idx = appendAttachmentRecord(active_ctx, hint_name, data, size, category, false, false);
 
 		std::string nested_text;
 		auto run_extract = [&]() -> bool {
@@ -697,6 +971,16 @@ bool extractFromEmbeddedBuffer(const unsigned char* data,
 				return run_extract();
 			});
 		}
+		const bool is_enc = !extracted && nested_extractor.isEncrypted();
+		if (att_idx != static_cast<size_t>(-1) && active_ctx.attachments && att_idx < active_ctx.attachments->size())
+		{
+			(*active_ctx.attachments)[att_idx].addField("parsed_as_text", Variant(std::string(extracted && !nested_text.empty() ? "1" : "0")));
+			(*active_ctx.attachments)[att_idx].addField("encrypted", Variant(std::string(is_enc ? "1" : "0")));
+		}
+		else if (collect_unparsed && !extracted && canRecordAttachment(active_ctx))
+		{
+			appendAttachmentRecord(active_ctx, hint_name, data, size, category, false, is_enc);
+		}
 		if (extracted)
 		{
 			appendExtractedBlock(out_text, nested_text);
@@ -721,7 +1005,12 @@ namespace
 	{
 		++ctx.extracted_count;
 		EmbeddedExtractionContext::ScopedContext tls_scope(ctx);
-		EmbeddedExtractionContext::ScopedDepth depth_guard(tls_scope.context());
+		EmbeddedExtractionContext& active_ctx = tls_scope.context();
+		EmbeddedExtractionContext::ScopedDepth depth_guard(active_ctx);
+		const int att_mode = active_ctx.formatting.collect_embedded_attachments;
+		size_t att_idx = static_cast<size_t>(-1);
+		if (att_mode == EMBEDDED_ATTACHMENTS_ALL && canRecordAttachment(active_ctx))
+			att_idx = appendAttachmentRecord(active_ctx, hint_name, NULL, 0, "document", false, false);
 		try
 		{
 			ParserT parser("");
@@ -739,13 +1028,23 @@ namespace
 					return !parser.error();
 				});
 				if (!unlocked)
+				{
+					if (att_idx != static_cast<size_t>(-1) && active_ctx.attachments && att_idx < active_ctx.attachments->size())
+						(*active_ctx.attachments)[att_idx].addField("encrypted", Variant(std::string("1")));
+					else if (att_mode == EMBEDDED_ATTACHMENTS_UNPARSED_ONLY && canRecordAttachment(active_ctx))
+						appendAttachmentRecord(active_ctx, hint_name, NULL, 0, "document", false, true);
 					return false;
+				}
 			}
 			if (!parser.error())
 			{
+				if (att_idx != static_cast<size_t>(-1) && active_ctx.attachments && att_idx < active_ctx.attachments->size())
+					(*active_ctx.attachments)[att_idx].addField("parsed_as_text", Variant(std::string(!parsed_text.empty() ? "1" : "0")));
 				appendExtractedBlock(out_text, parsed_text);
 				return !parsed_text.empty();
 			}
+			if (att_mode == EMBEDDED_ATTACHMENTS_UNPARSED_ONLY && canRecordAttachment(active_ctx))
+				appendAttachmentRecord(active_ctx, hint_name, NULL, 0, "document", false, false);
 		}
 		catch (...)
 		{
@@ -770,15 +1069,29 @@ bool extractFromOLEStorage(ThreadSafeOLEStorage& storage,
 	if (!storage.getStreamsAndStoragesList(entries))
 		return false;
 
+	const std::string clean_hint = sanitizeStreamName(hint_name);
+	const std::string base_src = ctx.source_path.empty()
+		? clean_hint
+		: ((!clean_hint.empty() && clean_hint != ctx.source_path) ? (ctx.source_path + " -> " + clean_hint) : ctx.source_path);
+
 	// 1. Direct MS Excel / Word / PowerPoint sub-storage (e.g. inside DOC ObjectPool or XLS MBD)
 	if (hasActualStreamIgnoreCase(storage, entries, "Workbook") ||
 	    hasActualStreamIgnoreCase(storage, entries, "Book"))
+	{
+		EmbeddedExtractionContext::ScopedSourceMeta src_meta(ctx, base_src, "");
 		return extractFromOLEStorageWithParser<XLSParser>(storage, hint_name, ctx, out_text);
+	}
 	if (hasActualStreamIgnoreCase(storage, entries, "WordDocument"))
+	{
+		EmbeddedExtractionContext::ScopedSourceMeta src_meta(ctx, base_src, "");
 		return extractFromOLEStorageWithParser<DOCParser>(storage, hint_name, ctx, out_text);
+	}
 	if (hasActualStreamIgnoreCase(storage, entries, "PowerPoint Document") ||
 	    hasActualStreamIgnoreCase(storage, entries, "Text_Content"))
+	{
+		EmbeddedExtractionContext::ScopedSourceMeta src_meta(ctx, base_src, "");
 		return extractFromOLEStorageWithParser<PPTParser>(storage, hint_name, ctx, out_text);
+	}
 
 	// 2. \x01Ole10Native wrapped payload
 	std::string ole10_name;
@@ -788,9 +1101,12 @@ bool extractFromOLEStorage(ThreadSafeOLEStorage& storage,
 		if (readOLEStreamBytes(storage, ole10_name, ctx.max_bytes, raw_stream))
 		{
 			std::string native_name;
+			std::string native_orig_path;
 			std::vector<unsigned char> payload;
-			if (parseOle10Native(raw_stream.data(), raw_stream.size(), ctx.max_bytes, native_name, payload))
+			if (parseOle10NativeWithOrigin(raw_stream.data(), raw_stream.size(), ctx.max_bytes, native_name, payload, &native_orig_path))
 			{
+				EmbeddedExtractionContext::ScopedSourceMeta src_meta(
+					ctx, joinSourcePath(base_src, ole10_name), native_orig_path);
 				return extractFromEmbeddedBuffer(
 					payload.data(),
 					payload.size(),
@@ -808,6 +1124,8 @@ bool extractFromOLEStorage(ThreadSafeOLEStorage& storage,
 		std::vector<unsigned char> payload;
 		if (readOLEStreamBytes(storage, direct_stream_name, ctx.max_bytes, payload))
 		{
+			EmbeddedExtractionContext::ScopedSourceMeta src_meta(
+				ctx, joinSourcePath(base_src, direct_stream_name), "");
 			return extractFromEmbeddedBuffer(payload.data(), payload.size(), hint_name, ctx, out_text);
 		}
 	}
@@ -1093,6 +1411,12 @@ bool extractFromEmbeddedContainerBuffer(const unsigned char* data,
 		return false;
 	if (ctx.depth >= ctx.max_depth || ctx.extracted_count >= ctx.max_count)
 		return false;
+
+	const std::string clean_hint = sanitizeStreamName(hint_name);
+	const std::string container_src = ctx.source_path.empty()
+		? clean_hint
+		: ((!clean_hint.empty() && clean_hint != ctx.source_path) ? (ctx.source_path + " -> " + clean_hint) : ctx.source_path);
+	EmbeddedExtractionContext::ScopedSourceMeta container_meta(ctx, container_src, "");
 
 	if (size >= 16 && std::memcmp(data, "ActiveMime", 10) == 0)
 	{

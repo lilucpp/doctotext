@@ -178,6 +178,14 @@ namespace doctotext
 			void setParseDocumentImages(bool parse_images);
 
 			/**
+				Configures embedded attachment collection mode:
+				0 = disabled (default, preserves legacy EML-only attachment list),
+				1 = collect all embedded files/attachments across Office/WPS/ODF/PDF/EML/archives,
+				2 = collect only unparsed/non-document attachments (e.g. exe/dll/der binary payloads).
+			**/
+			void setCollectEmbeddedAttachments(int mode);
+
+			/**
 				Enables or disables managing libxml2 parser by the object.
 				If it is enabled (default) PlainTextExtractor object calls xmlInitParser() and xmlCleanupParser()
 				functions automatically. All PlainTextExtractor objects uses a common thread-safe counter for this

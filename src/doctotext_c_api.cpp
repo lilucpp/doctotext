@@ -243,6 +243,8 @@ struct DocToTextExtractorParams
 	bool m_parse_embedded_override;
 	int m_parse_document_images;
 	bool m_parse_document_images_override;
+	int m_collect_embedded_attachments;
+	bool m_collect_embedded_attachments_override;
 	bool m_has_password;
 	std::string m_password;
 	doctotext_password_callback m_password_callback;
@@ -264,6 +266,8 @@ struct DocToTextExtractorParams
 		m_parse_embedded_override = false;
 		m_parse_document_images = 0;
 		m_parse_document_images_override = false;
+		m_collect_embedded_attachments = DOCTOTEXT_EMBEDDED_ATTACHMENTS_OFF;
+		m_collect_embedded_attachments_override = false;
 		m_has_password = false;
 		m_password_callback = NULL;
 		m_password_user_data = NULL;
@@ -331,6 +335,8 @@ void DOCTOTEXT_CALL doctotext_extractor_params_set_formatting_style(DocToTextExt
 			extractor_params->m_parse_embedded_files = formatting_style->m_formatting_style.parse_embedded_files ? 1 : 0;
 		if (!extractor_params->m_parse_document_images_override)
 			extractor_params->m_parse_document_images = formatting_style->m_formatting_style.parse_document_images ? 1 : 0;
+		if (!extractor_params->m_collect_embedded_attachments_override)
+			extractor_params->m_collect_embedded_attachments = formatting_style->m_formatting_style.collect_embedded_attachments;
 	}
 	catch (std::bad_alloc& ba)
 	{
@@ -361,6 +367,17 @@ void DOCTOTEXT_CALL doctotext_extractor_params_set_parse_document_images(DocToTe
 {
 	extractor_params->m_parse_document_images = (enable != 0) ? 1 : 0;
 	extractor_params->m_parse_document_images_override = true;
+}
+
+void DOCTOTEXT_CALL doctotext_extractor_params_set_collect_embedded_attachments(DocToTextExtractorParams* extractor_params, int mode)
+{
+	if (!extractor_params)
+		return;
+	if (mode == DOCTOTEXT_EMBEDDED_ATTACHMENTS_ALL || mode == DOCTOTEXT_EMBEDDED_ATTACHMENTS_UNPARSED_ONLY)
+		extractor_params->m_collect_embedded_attachments = mode;
+	else
+		extractor_params->m_collect_embedded_attachments = DOCTOTEXT_EMBEDDED_ATTACHMENTS_OFF;
+	extractor_params->m_collect_embedded_attachments_override = true;
 }
 
 void DOCTOTEXT_CALL doctotext_extractor_params_set_password(DocToTextExtractorParams* extractor_params, const char* password)
@@ -831,6 +848,7 @@ static void init_extractor(PlainTextExtractor& extractor, DocToTextExtractorPara
 	extractor.setFormattingStyle(extractor_params->m_formatting_style);
 	extractor.setParseEmbeddedFiles(extractor_params->m_parse_embedded_files != 0);
 	extractor.setParseDocumentImages(extractor_params->m_parse_document_images != 0);
+	extractor.setCollectEmbeddedAttachments(extractor_params->m_collect_embedded_attachments);
 	extractor.setManageXmlParser(extractor_params->m_manage_xml_parser);
 	extractor.setXmlParseMode(extractor_params->m_xml_parse_mode);
 	if (extractor_params->m_has_password)

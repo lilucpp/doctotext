@@ -640,6 +640,187 @@ int main(void)
 		printf("PASS: C API independent parse_document_images (default OFF) & standalone image callback\n");
 	}
 
+	/* 14. Embedded attachment collection (mode 0=off, 1=all, 2=unparsed/binary) across Office/ODF/PDF & RTF Package */
+	{
+		struct AttHostCase {
+			const char* path;
+			size_t expected_mode1;
+			size_t expected_mode2;
+			const char* expected_first_name;
+		} cases[] = {
+			{ "embedded_fixtures/host_docx_multi.docx", 9, 1, "note_utf8.txt" },
+			{ "embedded_fixtures/host_pdf_multi.pdf",   5, 1, NULL },
+			{ "embedded_fixtures/host_doc_multi.doc",   5, 0, "_1_xls" },
+			{ "embedded_fixtures/host_ppt_multi.ppt",   2, 0, "embedded_ppt_ole" },
+			{ "embedded_fixtures/host_odt_multi.odt",   1, 0, "o.rtf" }
+		};
+		for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+		{
+			/* mode=0 (default): 0 attachments */
+			{
+				DocToTextExtractorParams* params = doctotext_create_extractor_params();
+				doctotext_status status = DOCTOTEXT_STATUS_ERROR;
+				DocToTextException* exc = NULL;
+				DocToTextExtractedData* data = doctotext_process_file_ex(cases[i].path, params, &status, &exc);
+				doctotext_free_extractor_params(params);
+				if (status != DOCTOTEXT_STATUS_OK || !data || exc != NULL ||
+				    doctotext_extracted_data_get_attachments_count(data) != 0)
+				{
+					fprintf(stderr, "FAIL [att_mode0 %s]: status=%d cnt=%zu\n",
+					        cases[i].path, status, data ? doctotext_extracted_data_get_attachments_count(data) : 999);
+					if (data) doctotext_free_extracted_data(data);
+					if (exc) doctotext_free_exception(exc);
+					return 1;
+				}
+				doctotext_free_extracted_data(data);
+			}
+
+			/* mode=1 (all) and mode=2 (unparsed only) */
+			for (int mode = 1; mode <= 2; ++mode)
+			{
+				DocToTextExtractorParams* params = doctotext_create_extractor_params();
+				DocToTextFormattingStyle* fmt = doctotext_create_formatting_style();
+				doctotext_extractor_params_set_collect_embedded_attachments(params, mode);
+				/* Also verify set_formatting_style preserves the override set before it */
+				doctotext_extractor_params_set_formatting_style(params, fmt);
+				doctotext_status status = DOCTOTEXT_STATUS_ERROR;
+				DocToTextException* exc = NULL;
+				DocToTextExtractedData* data = doctotext_process_file_ex(cases[i].path, params, &status, &exc);
+				doctotext_free_formatting_style(fmt);
+				doctotext_free_extractor_params(params);
+				size_t want = (mode == 1) ? cases[i].expected_mode1 : cases[i].expected_mode2;
+				size_t got = data ? doctotext_extracted_data_get_attachments_count(data) : 999;
+				if (status != DOCTOTEXT_STATUS_OK || !data || exc != NULL || got != want)
+				{
+					fprintf(stderr, "FAIL [att_mode%d %s]: status=%d got=%zu want=%zu\n",
+					        mode, cases[i].path, status, got, want);
+					if (data) doctotext_free_extracted_data(data);
+					if (exc) doctotext_free_exception(exc);
+					return 1;
+				}
+				DocToTextAttachment** atts = doctotext_extracted_data_get_attachments(data);
+				for (size_t j = 0; j < got; ++j)
+				{
+					DocToTextVariant* sha_v = doctotext_attachment_get_field(atts[j], "sha256");
+					DocToTextVariant* cat_v = doctotext_attachment_get_field(atts[j], "category");
+					DocToTextVariant* sz_v = doctotext_attachment_get_field(atts[j], "size");
+					DocToTextVariant* parsed_v = doctotext_attachment_get_field(atts[j], "parsed_as_text");
+					const char* sha = sha_v ? doctotext_variant_get_string(sha_v) : NULL;
+					const char* parsed = parsed_v ? doctotext_variant_get_string(parsed_v) : NULL;
+					if (!doctotext_attachment_get_file_name(atts[j]) ||
+					    !sha || strlen(sha) != 64 || !cat_v || !sz_v || !parsed)
+					{
+						fprintf(stderr, "FAIL [att_fields %s mode=%d idx=%zu]\n", cases[i].path, mode, j);
+						doctotext_free_extracted_data(data);
+						return 1;
+					}
+					if (mode == 2 && strcmp(parsed, "1") == 0)
+					{
+						fprintf(stderr, "FAIL [att_mode2_parsed %s]: got parsed_as_text=1 in mode=2\n", cases[i].path);
+						doctotext_free_extracted_data(data);
+						return 1;
+					}
+				}
+				if (mode == 1 && cases[i].expected_first_name && got > 0)
+				{
+					const char* fn0 = doctotext_attachment_get_file_name(atts[0]);
+					if (!fn0 || strcmp(fn0, cases[i].expected_first_name) != 0)
+					{
+						fprintf(stderr, "FAIL [att_first_name %s]: got=%s want=%s\n",
+						        cases[i].path, fn0 ? fn0 : "(null)", cases[i].expected_first_name);
+						doctotext_free_extracted_data(data);
+						return 1;
+					}
+				}
+				doctotext_free_extracted_data(data);
+			}
+		}
+
+		/* Synthetic RTF OLE1 Package binary exe + UTF-16LE filename */
+		{
+			unsigned char pkg_bin[256];
+			size_t ppos = 0;
+			/* OLE 1.0 header: ver=0x0501, fmt=2(embedded), class="Package" */
+			const unsigned char hdr[] = {
+				0x01, 0x05, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00,
+				0x08, 0x00, 0x00, 0x00, 'P','a','c','k','a','g','e','\0',
+				0x01, 0x00, 0x00, 0x00, '\0',
+				0x01, 0x00, 0x00, 0x00, '\0'
+			};
+			memcpy(pkg_bin + ppos, hdr, sizeof(hdr)); ppos += sizeof(hdr);
+			/* Package payload bytes: type(2B) + display("a.exe") + icon("") + iconIdx(2B) + pkgType(3,2B) + filePathLen(4B) + ansiPath("a.exe") + dataSize(8,4B) + MZ payload(8B) + unicodeLen(7,4B) + UTF16LE("C:\tool.exe") */
+			const unsigned char exe_bytes[8] = { 'M', 'Z', 0x90, 0x00, 0x03, 0x00, 0xDE, 0xAD };
+			const unsigned char pkg_inner[] = {
+				0x02, 0x00,
+				'a','.','e','x','e','\0',
+				'\0',
+				0x00, 0x00, 0x03, 0x00,
+				0x06, 0x00, 0x00, 0x00,
+				'a','.','e','x','e','\0',
+				0x08, 0x00, 0x00, 0x00,
+				exe_bytes[0], exe_bytes[1], exe_bytes[2], exe_bytes[3],
+				exe_bytes[4], exe_bytes[5], exe_bytes[6], exe_bytes[7],
+				/* UTF-16LE suffix length = 11 code units: "C:\tool.exe" */
+				0x0B, 0x00, 0x00, 0x00,
+				'C',0,':',0,'\\',0,'t',0,'o',0,'o',0,'l',0,'.',0,'e',0,'x',0,'e',0
+			};
+			size_t pkg_sz = sizeof(pkg_inner);
+			pkg_bin[ppos++] = (unsigned char)(pkg_sz & 0xFF);
+			pkg_bin[ppos++] = (unsigned char)((pkg_sz >> 8) & 0xFF);
+			pkg_bin[ppos++] = 0;
+			pkg_bin[ppos++] = 0;
+			memcpy(pkg_bin + ppos, pkg_inner, sizeof(pkg_inner));
+			ppos += sizeof(pkg_inner);
+
+			char rtf_buf[1024];
+			int rlen = snprintf(rtf_buf, sizeof(rtf_buf),
+				"{\\rtf1\\ansi{\\*\\objdata ");
+			for (size_t k = 0; k < ppos; ++k)
+				rlen += snprintf(rtf_buf + rlen, sizeof(rtf_buf) - (size_t)rlen, "%02x", pkg_bin[k]);
+			rlen += snprintf(rtf_buf + rlen, sizeof(rtf_buf) - (size_t)rlen, "}HOST_RTF_OK}");
+
+			for (int mode = 0; mode <= 2; ++mode)
+			{
+				DocToTextExtractorParams* params = doctotext_create_extractor_params();
+				doctotext_extractor_params_set_collect_embedded_attachments(params, mode);
+				doctotext_status status = DOCTOTEXT_STATUS_ERROR;
+				DocToTextException* exc = NULL;
+				DocToTextExtractedData* data = doctotext_process_file_from_buffer_ex(
+					rtf_buf, (size_t)rlen, params, &status, &exc);
+				doctotext_free_extractor_params(params);
+				size_t want = (mode == 0) ? 0 : 1;
+				size_t got = data ? doctotext_extracted_data_get_attachments_count(data) : 999;
+				if (status != DOCTOTEXT_STATUS_OK || !data || exc != NULL || got != want)
+				{
+					fprintf(stderr, "FAIL [rtf_pkg_binary mode=%d]: status=%d got=%zu\n", mode, status, got);
+					if (data) doctotext_free_extracted_data(data);
+					if (exc) doctotext_free_exception(exc);
+					return 1;
+				}
+				if (mode != 0)
+				{
+					DocToTextAttachment* att = doctotext_extracted_data_get_attachments(data)[0];
+					const char* fn = doctotext_attachment_get_file_name(att);
+					size_t bsz = doctotext_attachment_get_binary_content_size(att);
+					const char* bin = doctotext_attachment_get_binary_content(att);
+					const char* cat = doctotext_variant_get_string(doctotext_attachment_get_field(att, "category"));
+					/* SHA-256 of exe_bytes ("MZ\x90\x00\x03\x00\xde\xad") verified dynamically via size & prefix */
+					const char* sha = doctotext_variant_get_string(doctotext_attachment_get_field(att, "sha256"));
+					if (!fn || strcmp(fn, "tool.exe") != 0 || bsz != 8 || !bin || memcmp(bin, exe_bytes, 8) != 0 ||
+					    !cat || strcmp(cat, "binary") != 0 || !sha || strlen(sha) != 64)
+					{
+						fprintf(stderr, "FAIL [rtf_pkg_binary_verify mode=%d]: fn=%s bsz=%zu cat=%s sha=%s\n",
+						        mode, fn ? fn : "(null)", bsz, cat ? cat : "(null)", sha ? sha : "(null)");
+						doctotext_free_extracted_data(data);
+						return 1;
+					}
+				}
+				doctotext_free_extracted_data(data);
+			}
+		}
+		printf("PASS: C API embedded attachment collection (mode 0/1/2, sha256, size, category, binary payloads)\n");
+	}
+
 	printf("c_api_embedded_test PASSED.\n");
 	return 0;
 }

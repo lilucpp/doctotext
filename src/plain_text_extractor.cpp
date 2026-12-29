@@ -307,6 +307,7 @@ struct PlainTextExtractor::Implementation
 	FormattingStyle m_formatting_style;
 	bool m_parse_embedded_override;
 	bool m_parse_doc_images_override;
+	bool m_collect_embedded_override;
 	XmlParseMode m_xml_parse_mode;
 	bool m_verbose_logging;
 	std::ostream* m_log_stream;
@@ -326,7 +327,7 @@ struct PlainTextExtractor::Implementation
 	PlainTextExtractor* m_interf;
 	ODFOOXMLParser* m_probed_odfooxml;
 
-	EmbeddedExtractionContext buildEmbeddedContext() const
+	EmbeddedExtractionContext buildEmbeddedContext()
 	{
 		EmbeddedExtractionContext ctx;
 		ctx.formatting = m_formatting_style;
@@ -342,6 +343,7 @@ struct PlainTextExtractor::Implementation
 		ctx.password = m_password;
 		ctx.password_callback = m_password_callback;
 		ctx.password_user_data = m_password_user_data;
+		ctx.attachments = &m_attachments;
 		return ctx;
 	}
 
@@ -447,7 +449,8 @@ struct PlainTextExtractor::Implementation
 				 outer_ctx.password_callback != prev_ctx->password_callback ||
 				 outer_ctx.password_user_data != prev_ctx->password_user_data ||
 				 outer_ctx.formatting.parse_embedded_files != prev_ctx->formatting.parse_embedded_files ||
-				 outer_ctx.formatting.parse_document_images != prev_ctx->formatting.parse_document_images);
+				 outer_ctx.formatting.parse_document_images != prev_ctx->formatting.parse_document_images ||
+				 outer_ctx.formatting.collect_embedded_attachments != prev_ctx->formatting.collect_embedded_attachments);
 			if (override_tls)
 				outer_ctx.depth = prev_ctx->depth;
 		}
@@ -1126,6 +1129,42 @@ struct PlainTextExtractor::Implementation
 			m_is_encrypted = true;
 		m_links.clear();
 		pdf.getLinks(m_links);
+		if (!pdf.error() && m_formatting_style.parse_embedded_files &&
+		    m_formatting_style.collect_embedded_attachments != EMBEDDED_ATTACHMENTS_OFF)
+		{
+			std::vector<Attachment> pdf_atts;
+			pdf.getAttachments(pdf_atts);
+			if (!pdf_atts.empty())
+			{
+				EmbeddedExtractionContext* active = EmbeddedExtractionContext::current();
+				std::vector<Attachment>& dst = (active && active->attachments) ? *active->attachments : m_attachments;
+				const size_t base_depth = active ? static_cast<size_t>(active->depth + 1) : 1u;
+				const std::string pdf_src = (active && !active->source_path.empty())
+					? (active->source_path + " -> pdf/EmbeddedFiles")
+					: std::string("pdf/EmbeddedFiles");
+				for (size_t i = 0; i < pdf_atts.size() && dst.size() < kMaxCollectedAttachments; ++i)
+				{
+					Attachment& a = pdf_atts[i];
+					const bool parsed = a.hasField("parsed_as_text") &&
+					                    std::string(a.getField("parsed_as_text").getString()) == "1";
+					if (m_formatting_style.collect_embedded_attachments == EMBEDDED_ATTACHMENTS_UNPARSED_ONLY && parsed)
+						continue;
+					const unsigned char* bytes = reinterpret_cast<const unsigned char*>(a.binaryContent());
+					const size_t sz = a.binaryContentSize();
+					std::string cat = parsed ? "document" : "binary";
+					if (!parsed && a.filename())
+					{
+						ParserType pt = m_interf->parserTypeByFileExtension(a.filename());
+						if (pt == PARSER_ARCHIVE)
+							cat = "archive";
+						else if (pt == PARSER_IMAGE)
+							cat = "image";
+					}
+					enrichAttachmentMetadata(a, bytes, sz, cat, pdf_src, "", base_depth, parsed, false);
+					dst.push_back(a);
+				}
+			}
+		}
 		return pdf.error();
 	}
 
@@ -1153,6 +1192,7 @@ struct PlainTextExtractor::Implementation
 		eml.getLinks(m_links);
 		std::vector<Attachment> eml_attachments;
 		eml.getAttachments(eml_attachments);
+		std::vector<bool> eml_att_parsed(eml_attachments.size(), false);
 		if (!eml.error() && m_formatting_style.parse_embedded_files && !eml_attachments.empty())
 		{
 			EmbeddedExtractionContext ctx = buildEmbeddedContext();
@@ -1193,12 +1233,20 @@ struct PlainTextExtractor::Implementation
 					if (is_mso)
 					{
 						if (extractFromMsoBuffer(bytes, bsize, fname, active_ctx, att_text))
+						{
 							appendEmbeddedSeparator(text, att_text);
+							if (!att_text.empty())
+								eml_att_parsed[i] = true;
+						}
 					}
 					else if (!is_explicit_attachment)
 					{
 						if (extractFromEmbeddedContainerBuffer(bytes, bsize, fname, active_ctx, att_text))
+						{
 							appendEmbeddedSeparator(text, att_text);
+							if (!att_text.empty())
+								eml_att_parsed[i] = true;
+						}
 					}
 				}
 			}
@@ -1222,6 +1270,36 @@ struct PlainTextExtractor::Implementation
 				if (metadata.wordCountType() != Metadata::NONE)
 					eml_attachments[i].addField("word count", (size_t)metadata.wordCount());
 			}
+		}
+		if (m_formatting_style.collect_embedded_attachments != EMBEDDED_ATTACHMENTS_OFF)
+		{
+			EmbeddedExtractionContext* active = EmbeddedExtractionContext::current();
+			const size_t base_depth = active ? static_cast<size_t>(active->depth + 1) : 1u;
+			std::vector<Attachment> collected_eml;
+			for (size_t i = 0; i < eml_attachments.size() && collected_eml.size() < kMaxCollectedAttachments; ++i)
+			{
+				if (m_formatting_style.collect_embedded_attachments == EMBEDDED_ATTACHMENTS_UNPARSED_ONLY &&
+				    eml_att_parsed[i])
+					continue;
+				const unsigned char* bytes = reinterpret_cast<const unsigned char*>(eml_attachments[i].binaryContent());
+				const size_t sz = eml_attachments[i].binaryContentSize();
+				const std::string src = eml_attachments[i].filename()
+					? (std::string("eml/") + eml_attachments[i].filename())
+					: std::string("eml");
+				enrichAttachmentMetadata(
+					eml_attachments[i], bytes, sz, "eml", src, "", base_depth, eml_att_parsed[i], false);
+				collected_eml.push_back(eml_attachments[i]);
+			}
+			if (active && active->attachments && active->attachments != &m_attachments)
+			{
+				for (size_t i = 0; i < collected_eml.size() && active->attachments->size() < kMaxCollectedAttachments; ++i)
+					active->attachments->push_back(collected_eml[i]);
+				return eml.error();
+			}
+			for (size_t i = 0; i < m_attachments.size() && collected_eml.size() < kMaxCollectedAttachments; ++i)
+				collected_eml.push_back(m_attachments[i]);
+			m_attachments.swap(collected_eml);
+			return eml.error();
 		}
 		m_attachments.swap(eml_attachments);
 		return eml.error();
@@ -1491,6 +1569,8 @@ PlainTextExtractor::PlainTextExtractor(ParserType parser_type)
 	impl->m_parse_embedded_override = false;
 	impl->m_formatting_style.parse_document_images = false;
 	impl->m_parse_doc_images_override = false;
+	impl->m_formatting_style.collect_embedded_attachments = EMBEDDED_ATTACHMENTS_OFF;
+	impl->m_collect_embedded_override = false;
 	impl->m_xml_parse_mode = PARSE_XML;
 	impl->m_verbose_logging = false;
 	impl->m_log_stream = &std::cerr;
@@ -1536,6 +1616,15 @@ void PlainTextExtractor::setParseDocumentImages(bool parse_images)
 	impl->m_parse_doc_images_override = true;
 }
 
+void PlainTextExtractor::setCollectEmbeddedAttachments(int mode)
+{
+	if (mode == EMBEDDED_ATTACHMENTS_ALL || mode == EMBEDDED_ATTACHMENTS_UNPARSED_ONLY)
+		impl->m_formatting_style.collect_embedded_attachments = mode;
+	else
+		impl->m_formatting_style.collect_embedded_attachments = EMBEDDED_ATTACHMENTS_OFF;
+	impl->m_collect_embedded_override = true;
+}
+
 void PlainTextExtractor::setVerboseLogging(bool verbose)
 {
 	impl->m_verbose_logging = verbose;
@@ -1550,11 +1639,14 @@ void PlainTextExtractor::setFormattingStyle(const FormattingStyle& style)
 {
 	bool prev_parse_embedded = impl->m_formatting_style.parse_embedded_files;
 	bool prev_parse_doc_images = impl->m_formatting_style.parse_document_images;
+	int prev_collect_embedded = impl->m_formatting_style.collect_embedded_attachments;
 	impl->m_formatting_style = style;
 	if (impl->m_parse_embedded_override)
 		impl->m_formatting_style.parse_embedded_files = prev_parse_embedded;
 	if (impl->m_parse_doc_images_override)
 		impl->m_formatting_style.parse_document_images = prev_parse_doc_images;
+	if (impl->m_collect_embedded_override)
+		impl->m_formatting_style.collect_embedded_attachments = prev_collect_embedded;
 }
 
 void PlainTextExtractor::setXmlParseMode(XmlParseMode mode)

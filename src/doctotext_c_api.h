@@ -240,6 +240,21 @@ void DOCTOTEXT_CALL doctotext_extractor_params_set_parse_embedded_files(DocToTex
  */
 void DOCTOTEXT_CALL doctotext_extractor_params_set_parse_document_images(DocToTextExtractorParams* extractor_params, int enable);
 
+typedef enum doctotext_embedded_attachments_mode
+{
+	DOCTOTEXT_EMBEDDED_ATTACHMENTS_OFF = 0,
+	DOCTOTEXT_EMBEDDED_ATTACHMENTS_ALL = 1,
+	DOCTOTEXT_EMBEDDED_ATTACHMENTS_UNPARSED_ONLY = 2
+} doctotext_embedded_attachments_mode;
+
+/**
+ * @brief Configures collection of embedded/carried files (such as dll/exe/der/nested documents) into extracted_data attachments.
+ * Disabled (0) by default for backward compatibility. Applies across Office/WPS/ODF/PDF/RTF when parse_embedded_files is enabled (default 1).
+ * @param extractor_params - object which holds parameters for data extractor
+ * @param mode - 0=off, 1=collect all embedded objects, 2=collect only unparsed/binary embedded objects
+ */
+void DOCTOTEXT_CALL doctotext_extractor_params_set_collect_embedded_attachments(DocToTextExtractorParams* extractor_params, int mode);
+
 /**
  * @brief Sets password used to decrypt password-protected documents (DOC/XLS/PPT/OOXML/XLSB/PDF).
  * Pass NULL to clear any previously configured password.

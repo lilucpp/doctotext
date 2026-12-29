@@ -10074,6 +10074,7 @@ struct PDFParser::Implementation
 		Attachment att(file_name);
 		att.setBinaryContent(std::string(reinterpret_cast<const char*>(&stream_bytes[0]), stream_bytes.size()));
 		m_attachments.push_back(att);
+		const size_t pdf_att_idx = m_attachments.size() - 1;
 
 		if (!m_formatting_style.parse_embedded_files)
 			return;
@@ -10089,9 +10090,17 @@ struct PDFParser::Implementation
 		if (ctx.depth >= ctx.max_depth || ctx.extracted_count >= ctx.max_count)
 			return;
 
+		std::string pdf_src = ctx.source_path.empty()
+			? std::string("pdf/EmbeddedFiles")
+			: (ctx.source_path + " -> pdf/EmbeddedFiles");
+		doctotext::EmbeddedExtractionContext::ScopedSourceMeta pdf_src_guard(ctx, pdf_src, "");
+		doctotext::EmbeddedExtractionContext::ScopedSuppressTopAttachment suppress_self(ctx, true);
 		std::string extracted_block;
-		if (doctotext::extractFromEmbeddedBuffer(&stream_bytes[0], stream_bytes.size(), file_name, ctx, extracted_block) &&
-		    !extracted_block.empty())
+		const bool extracted_ok = doctotext::extractFromEmbeddedBuffer(
+			&stream_bytes[0], stream_bytes.size(), file_name, ctx, extracted_block);
+		m_attachments[pdf_att_idx].addField(
+			"parsed_as_text", Variant(std::string(extracted_ok && !extracted_block.empty() ? "1" : "0")));
+		if (extracted_ok && !extracted_block.empty())
 		{
 			text += "\n" + extracted_block + "\n";
 		}
