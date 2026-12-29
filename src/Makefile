@@ -95,6 +95,8 @@ ifeq ($(DEBUG),1)
     CXXFLAGS += -g -O0 -finstrument-functions -DDEBUG
     COMMON_OBJECTS += tracing.o
     STRIP = touch
+else
+    CXXFLAGS += -DNDEBUG
 endif
 
 all: doctotext$(EXEEXT) $(SOPRE)doctotext$(SOEXT)

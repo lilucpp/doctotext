@@ -51,7 +51,7 @@ fi
     sed -i "s/x86_64:Linux:\*:\*)/x86_64:Linux:\*:\* | aarch64:Linux:\*:\* | arm64:Linux:\*:\*)/g" config.guess || true
     sed -i "s/i\*86 | x86_64)/i*86 | x86_64 | aarch64 | arm64)/g" config.sub || true
     sed -i "s/| x86-\* | x86_64-\*/| x86-* | x86_64-* | aarch64-* | arm64-*/g" config.sub || true
-    ./configure --enable-static --disable-shared CFLAGS="-fPIC -O2" CXXFLAGS="-fPIC -O2"
+    ./configure --enable-static --disable-shared CFLAGS="-fPIC -O2 -DNDEBUG" CXXFLAGS="-fPIC -O2 -DNDEBUG"
     make -j"${JOBS}"
 )
 mkdir -p 3rdparty/wv2/include/wv2 3rdparty/wv2/lib

@@ -1103,19 +1103,43 @@ DocToTextMetadata* DOCTOTEXT_CALL doctotext_extract_metadata_from_buffer(const c
 	return NULL;
 }
 
+namespace
+{
+	struct NullLogStream
+	{
+		struct NullBuf : public std::streambuf
+		{
+			int overflow(int c) { return c; }
+		};
+		NullBuf buf;
+		std::ostream stream;
+		NullLogStream() : stream(&buf) {}
+	};
+}
+
 int DOCTOTEXT_CALL doctotext_parser_type_by_file_extension(const char* file_name, doctotext_parser_type* parser_type)
 {
+	if (parser_type)
+		*parser_type = DOCTOTEXT_PARSER_AUTO;
+	if (!file_name || !parser_type)
+		return 0;
 	try
 	{
+		NullLogStream null_log;
 		PlainTextExtractor extractor;
+		extractor.setLogStream(null_log.stream);
 		*parser_type = (doctotext_parser_type)extractor.parserTypeByFileExtension(file_name);
 		return 1;
 	}
-	catch (std::bad_alloc& ba)
+	catch (std::bad_alloc&)
 	{
 		return 0;
 	}
-	catch (doctotextex::CustomException& ex)
+	catch (doctotextex::CustomException&)
+	{
+		return 0;
+	}
+	catch (const std::exception&)
 	{
 		return 0;
 	}
@@ -1123,20 +1147,29 @@ int DOCTOTEXT_CALL doctotext_parser_type_by_file_extension(const char* file_name
 
 int DOCTOTEXT_CALL doctotext_parser_type_by_file_content(const char *file_name, doctotext_parser_type *parser_type)
 {
+	if (parser_type)
+		*parser_type = DOCTOTEXT_PARSER_AUTO;
+	if (!file_name || !parser_type)
+		return 0;
 	try
 	{
+		NullLogStream null_log;
 		PlainTextExtractor extractor;
-		*parser_type = (doctotext_parser_type)PlainTextExtractor::PARSER_AUTO;
+		extractor.setLogStream(null_log.stream);
 		PlainTextExtractor::ParserType type;
 		bool success = extractor.parserTypeByFileContent(file_name, type);
 		*parser_type = (doctotext_parser_type)type;
 		return success ? 1 : 0;
 	}
-	catch (std::bad_alloc& ba)
+	catch (std::bad_alloc&)
 	{
 		return 0;
 	}
-	catch (doctotextex::CustomException& ex)
+	catch (doctotextex::CustomException&)
+	{
+		return 0;
+	}
+	catch (const std::exception&)
 	{
 		return 0;
 	}
@@ -1156,12 +1189,9 @@ static int probeCommonC(const char* file_name,
 		return 0;
 	try
 	{
-		struct NullBuf : public std::streambuf {
-			int overflow(int c) { return c; }
-		} null_buf;
-		std::ostream null_stream(&null_buf);
+		NullLogStream null_log;
 		PlainTextExtractor extractor;
-		extractor.setLogStream(null_stream);
+		extractor.setLogStream(null_log.stream);
 		PlainTextExtractor::ParserType type = PlainTextExtractor::PARSER_AUTO;
 		bool is_enc = false;
 		bool success = (file_name != NULL)
@@ -1203,20 +1233,29 @@ int DOCTOTEXT_CALL doctotext_probe_buffer(const char* buffer, size_t size, docto
 
 int DOCTOTEXT_CALL doctotext_parser_type_by_file_content_from_buffer(const char* buffer, size_t size, doctotext_parser_type* parser_type)
 {
+	if (parser_type)
+		*parser_type = DOCTOTEXT_PARSER_AUTO;
+	if (!buffer || size == 0 || !parser_type)
+		return 0;
 	try
 	{
+		NullLogStream null_log;
 		PlainTextExtractor extractor;
-		*parser_type = (doctotext_parser_type)PlainTextExtractor::PARSER_AUTO;
+		extractor.setLogStream(null_log.stream);
 		PlainTextExtractor::ParserType type;
 		bool success = extractor.parserTypeByFileContent(buffer, size, type);
 		*parser_type = (doctotext_parser_type)type;
 		return success ? 1 : 0;
 	}
-	catch (std::bad_alloc& ba)
+	catch (std::bad_alloc&)
 	{
 		return 0;
 	}
-	catch (doctotextex::CustomException& ex)
+	catch (doctotextex::CustomException&)
+	{
+		return 0;
+	}
+	catch (const std::exception&)
 	{
 		return 0;
 	}

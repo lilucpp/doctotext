@@ -236,8 +236,8 @@ EOF
 CXX := ${CXX_BIN}
 CC := ${CC_BIN}
 AR := ${AR_BIN}
-CXXFLAGS := -O2 -std=gnu++14 -D_GLIBCXX_USE_CXX11_ABI=0 -Wno-deprecated-declarations -DHAVE_CONFIG_H -DPACKAGE=\"wv2\" -DVERSION=\"0.2.3\" -I.. -I. -I../include -I'${iconv_inc}'
-CFLAGS := -O2 -DHAVE_CONFIG_H -I.. -I.
+CXXFLAGS := -O2 -DNDEBUG -std=gnu++14 -D_GLIBCXX_USE_CXX11_ABI=0 -Wno-deprecated-declarations -DHAVE_CONFIG_H -DPACKAGE=\"wv2\" -DVERSION=\"0.2.3\" -I.. -I. -I../include -I'${iconv_inc}'
+CFLAGS := -O2 -DNDEBUG -DHAVE_CONFIG_H -I.. -I.
 
 CPP_SRCS := olestream.cpp word97_generated.cpp word97_helper.cpp word95_helper.cpp \
 	word_helper.cpp word95_generated.cpp convert.cpp global.cpp \
