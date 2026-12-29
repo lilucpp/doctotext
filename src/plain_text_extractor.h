@@ -217,6 +217,12 @@ namespace doctotext
 			bool probeFile(const std::string& file_name, ParserType& parser_type, bool& is_encrypted);
 
 			/**
+				Fast single-pass probe of memory buffer type by content and whether the document requires a password.
+				Returns \c true if a supported parser type was recognized, \c false otherwise.
+			**/
+			bool probeBuffer(const char* buffer, size_t size, ParserType& parser_type, bool& is_encrypted);
+
+			/**
 				Tries to determine document format by file name extension.
 				\warning Some applications save CSV documents with "xls" extension, RTF documents with "doc"
 				extension or HTML documents with "xls" or "doc" extension. In such a situation this simple test

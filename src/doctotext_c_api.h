@@ -739,6 +739,16 @@ int DOCTOTEXT_CALL doctotext_parser_type_by_file_content(const char *file_name, 
 int DOCTOTEXT_CALL doctotext_probe_file(const char* file_name, doctotext_parser_type* parser_type, int* out_encrypted);
 
 /**
+ * @brief Fast single-pass probe of true document format (by memory buffer) and encryption status.
+ * @param buffer - memory buffer with file content
+ * @param size - size of the buffer
+ * @param parser_type - output parser type (DOCTOTEXT_PARSER_AUTO if unknown)
+ * @param out_encrypted - output 1 if document is password-encrypted, 0 otherwise
+ * @return 1 if a supported format (including ARCHIVE/IMAGE) was recognized, 0 otherwise.
+ */
+int DOCTOTEXT_CALL doctotext_probe_buffer(const char* buffer, size_t size, doctotext_parser_type* parser_type, int* out_encrypted);
+
+/**
  * @brief This function tries to detect parser type for given file (in memory buffer).
  * It analyzes file content to determine that info.
  * @param buffer - memory buffer with file content

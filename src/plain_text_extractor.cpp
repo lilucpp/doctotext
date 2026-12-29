@@ -1555,6 +1555,80 @@ struct PlainTextExtractor::Implementation
 	                     size_t size,
 	                     ParserType& parser_type,
 	                     std::unique_ptr<ODFOOXMLParser>* out_ooxml);
+
+	template <typename ParserT>
+	static bool checkEncryptedBySource(const std::string* file_name, const char* buffer, size_t size)
+	{
+		if (file_name != NULL)
+		{
+			ParserT parser(*file_name);
+			return parser.isEncryptedFile();
+		}
+		ParserT parser(buffer, size);
+		return parser.isEncryptedFile();
+	}
+
+	bool probeCommon(const std::string* file_name,
+	                 const char* buffer,
+	                 size_t size,
+	                 ParserType& parser_type,
+	                 bool& is_encrypted)
+	{
+		parser_type = PARSER_AUTO;
+		is_encrypted = false;
+		if (file_name == NULL && (buffer == NULL || size == 0))
+			return false;
+		std::unique_ptr<ODFOOXMLParser> probed_ooxml;
+		if (!detectByContent(file_name, buffer, size, parser_type, &probed_ooxml))
+			return false;
+
+		switch (parser_type)
+		{
+			case PARSER_ODF_OOXML:
+				is_encrypted = probed_ooxml ? probed_ooxml->encrypted() : false;
+				break;
+			case PARSER_XLSB:
+			{
+				std::string unused_zip;
+				std::string empty_name;
+				is_encrypted = (try_decrypt_offcrypto_source(file_name ? *file_name : empty_name,
+				                                             buffer, size, unused_zip, NULL) == OFFCRYPTO_NEEDS_PASSWORD);
+				break;
+			}
+			case PARSER_DOC:
+			case PARSER_PPT:
+			{
+				std::unique_ptr<ThreadSafeOLEStorage> storage(
+					file_name ? new ThreadSafeOLEStorage(*file_name)
+					          : new ThreadSafeOLEStorage(buffer, size));
+				is_encrypted = storage->isValid() &&
+					(parser_type == PARSER_DOC ? is_encrypted_doc_ole(*storage) : is_encrypted_ppt_ole(*storage));
+				break;
+			}
+			case PARSER_XLS:
+				is_encrypted = checkEncryptedBySource<XLSParser>(file_name, buffer, size);
+				break;
+			case PARSER_PDF:
+				is_encrypted = checkEncryptedBySource<PDFParser>(file_name, buffer, size);
+				break;
+			case PARSER_OFD:
+				is_encrypted = checkEncryptedBySource<OFDParser>(file_name, buffer, size);
+				break;
+			case PARSER_UOF:
+				is_encrypted = checkEncryptedBySource<UOFParser>(file_name, buffer, size);
+				break;
+			case PARSER_XPS:
+				is_encrypted = checkEncryptedBySource<XPSParser>(file_name, buffer, size);
+				break;
+			case PARSER_CEBX:
+				is_encrypted = checkEncryptedBySource<CEBXParser>(file_name, buffer, size);
+				break;
+			default:
+				is_encrypted = false;
+				break;
+		}
+		return true;
+	}
 };
 
 PlainTextExtractor::PlainTextExtractor(ParserType parser_type)
@@ -1678,76 +1752,12 @@ void PlainTextExtractor::setSourcePathHint(const std::string& path)
 
 bool PlainTextExtractor::probeFile(const std::string& file_name, ParserType& parser_type, bool& is_encrypted)
 {
-	parser_type = PARSER_AUTO;
-	is_encrypted = false;
-	std::unique_ptr<ODFOOXMLParser> probed_ooxml;
-	if (!impl->detectByContent(&file_name, NULL, 0, parser_type, &probed_ooxml))
-		return false;
+	return impl->probeCommon(&file_name, NULL, 0, parser_type, is_encrypted);
+}
 
-	switch (parser_type)
-	{
-		case PARSER_ODF_OOXML:
-			is_encrypted = probed_ooxml ? probed_ooxml->encrypted() : false;
-			break;
-		case PARSER_XLSB:
-		{
-			std::string unused_zip;
-			is_encrypted = (try_decrypt_offcrypto_source(file_name, NULL, 0, unused_zip, NULL) == OFFCRYPTO_NEEDS_PASSWORD);
-			break;
-		}
-		case PARSER_DOC:
-		{
-			ThreadSafeOLEStorage storage(file_name);
-			is_encrypted = storage.isValid() && is_encrypted_doc_ole(storage);
-			break;
-		}
-		case PARSER_PPT:
-		{
-			ThreadSafeOLEStorage storage(file_name);
-			is_encrypted = storage.isValid() && is_encrypted_ppt_ole(storage);
-			break;
-		}
-		case PARSER_XLS:
-		{
-			XLSParser xls(file_name);
-			is_encrypted = xls.isEncryptedFile();
-			break;
-		}
-		case PARSER_PDF:
-		{
-			PDFParser pdf(file_name);
-			is_encrypted = pdf.isEncryptedFile();
-			break;
-		}
-		case PARSER_OFD:
-		{
-			OFDParser ofd(file_name);
-			is_encrypted = ofd.isEncryptedFile();
-			break;
-		}
-		case PARSER_UOF:
-		{
-			UOFParser uof(file_name);
-			is_encrypted = uof.isEncryptedFile();
-			break;
-		}
-		case PARSER_XPS:
-		{
-			XPSParser xps(file_name);
-			is_encrypted = xps.isEncryptedFile();
-			break;
-		}
-		case PARSER_CEBX:
-		{
-			CEBXParser cebx(file_name);
-			is_encrypted = cebx.isEncryptedFile();
-			break;
-		}
-		default:
-			is_encrypted = false;
-			break;
-	}
-	return true;
+bool PlainTextExtractor::probeBuffer(const char* buffer, size_t size, ParserType& parser_type, bool& is_encrypted)
+{
+	return impl->probeCommon(NULL, buffer, size, parser_type, is_encrypted);
 }
 
 PlainTextExtractor::ParserType PlainTextExtractor::parserTypeByFileExtension(const std::string& file_name)

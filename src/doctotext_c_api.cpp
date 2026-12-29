@@ -1142,13 +1142,17 @@ int DOCTOTEXT_CALL doctotext_parser_type_by_file_content(const char *file_name, 
 	}
 }
 
-int DOCTOTEXT_CALL doctotext_probe_file(const char* file_name, doctotext_parser_type* parser_type, int* out_encrypted)
+static int probeCommonC(const char* file_name,
+                        const char* buffer,
+                        size_t size,
+                        doctotext_parser_type* parser_type,
+                        int* out_encrypted)
 {
 	if (parser_type)
 		*parser_type = DOCTOTEXT_PARSER_AUTO;
 	if (out_encrypted)
 		*out_encrypted = 0;
-	if (!file_name)
+	if (file_name == NULL && (buffer == NULL || size == 0))
 		return 0;
 	try
 	{
@@ -1160,7 +1164,9 @@ int DOCTOTEXT_CALL doctotext_probe_file(const char* file_name, doctotext_parser_
 		extractor.setLogStream(null_stream);
 		PlainTextExtractor::ParserType type = PlainTextExtractor::PARSER_AUTO;
 		bool is_enc = false;
-		bool success = extractor.probeFile(file_name, type, is_enc);
+		bool success = (file_name != NULL)
+			? extractor.probeFile(file_name, type, is_enc)
+			: extractor.probeBuffer(buffer, size, type, is_enc);
 		if (parser_type)
 			*parser_type = (doctotext_parser_type)type;
 		if (out_encrypted)
@@ -1183,6 +1189,16 @@ int DOCTOTEXT_CALL doctotext_probe_file(const char* file_name, doctotext_parser_
 	{
 		return 0;
 	}
+}
+
+int DOCTOTEXT_CALL doctotext_probe_file(const char* file_name, doctotext_parser_type* parser_type, int* out_encrypted)
+{
+	return probeCommonC(file_name, NULL, 0, parser_type, out_encrypted);
+}
+
+int DOCTOTEXT_CALL doctotext_probe_buffer(const char* buffer, size_t size, doctotext_parser_type* parser_type, int* out_encrypted)
+{
+	return probeCommonC(NULL, buffer, size, parser_type, out_encrypted);
 }
 
 int DOCTOTEXT_CALL doctotext_parser_type_by_file_content_from_buffer(const char* buffer, size_t size, doctotext_parser_type* parser_type)
